@@ -18,7 +18,7 @@ from src.logger import logger
 from src.services.runtime_settings import runtime_settings
 from src.services.binance_futures_client import binance_futures_client
 from src.services.risk_manager import risk_management_system, Order
-from src.services.order_executor import smart_order_executor
+from src.services.futures_order_executor import futures_order_executor
 from src.services.fault_tolerance import fault_tolerant_engine
 from src.services.audit_logger import audit_logger
 from src.services.monitoring import metrics_collector
@@ -689,9 +689,6 @@ class TradingEngine:
         signal: Dict[str, Any]
     ):
         """開倉（線程安全）"""
-        if not self.config.paper_trading:
-            logger.error("Live order blocked: USDⓈ-M Futures execution adapter is not yet integrated.")
-            return
         async with self._position_lock:
             try:
                 # 🆕 冪等性檢查：防止短時間內重複下單
@@ -767,7 +764,7 @@ class TradingEngine:
                     order_id = result.get('order_id', 'paper')
                 else:
                     # 真實交易
-                    results = await smart_order_executor.execute_order(order)
+                    results = await futures_order_executor.execute_order(order)
                     # execute_order 回傳 List[ExecutionResult]
                     result = results[0] if results else None
                     order_success = result.success if result else False
@@ -842,9 +839,6 @@ class TradingEngine:
 
     async def _close_position(self, symbol: str, reason: str):
         """平倉（線程安全）"""
-        if not self.config.paper_trading:
-            logger.error("Live close blocked: USDⓈ-M Futures execution adapter is not yet integrated.")
-            return
         async with self._position_lock:
             position = self._positions.get(symbol)
             if position is None:
@@ -859,7 +853,8 @@ class TradingEngine:
                     side="SELL" if position.side == "LONG" else "BUY",
                     quantity=position.quantity,
                     price=Decimal(str(current_price)),
-                    order_type="MARKET"
+                    order_type="MARKET",
+                    reduce_only=True
                 )
 
                 # 執行
@@ -871,7 +866,7 @@ class TradingEngine:
                     executed_price = result.get('executed_price', current_price)
                 else:
                     # 真實交易
-                    results = await smart_order_executor.execute_order(order)
+                    results = await futures_order_executor.execute_order(order)
                     # execute_order 回傳 List[ExecutionResult]
                     result = results[0] if results else None
                     order_success = result.success if result else False
@@ -941,8 +936,8 @@ class TradingEngine:
                             symbol=symbol,
                             side=order.side,
                             quantity=float(order.quantity),
-                            price=float(result.get('executed_price', current_price)),
-                            order_id=result.get('order_id', ''),
+                            price=float(executed_price or current_price),
+                            order_id=order_id or '',
                             pnl=pnl_amount,
                             pnl_pct=pnl_pct
                         )
