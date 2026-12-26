@@ -205,11 +205,12 @@ class DataEngine:
         retry_delay = 1
         while self._running:
             keepalive_task = None
+            reconcile_task = None
             try:
                 self.listen_key = await binance_futures_client.create_listen_key()
                 base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
                 if settings.BINANCE_TESTNET:
-                    # USD-M Futures Testnet uses root + /ws/<listenKey>.
+                    # USD-M Futures Demo uses root + /ws/<listenKey>.
                     url = f"{base.rstrip('/')}/ws/{self.listen_key}"
                 else:
                     url = f"{base}?listenKey={self.listen_key}&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE"
@@ -220,6 +221,7 @@ class DataEngine:
                     logger.info("Futures private user stream connected")
                     keepalive_task = asyncio.create_task(self._private_keepalive_loop())
                     await self._reconcile_private_state()
+                    reconcile_task = asyncio.create_task(self._private_reconcile_loop())
                     async for message in ws:
                         if not self._running:
                             break
@@ -230,9 +232,10 @@ class DataEngine:
             except Exception as exc:
                 logger.error(f"Futures private WebSocket error: {exc}")
             finally:
-                if keepalive_task:
-                    keepalive_task.cancel()
-                    await asyncio.gather(keepalive_task, return_exceptions=True)
+                for background_task in (keepalive_task, reconcile_task):
+                    if background_task:
+                        background_task.cancel()
+                        await asyncio.gather(background_task, return_exceptions=True)
                 self.private_ws = None
                 if self.listen_key:
                     try:
@@ -258,18 +261,31 @@ class DataEngine:
                     await self.private_ws.close()
                 return
 
-    async def _reconcile_private_state(self):
-        """REST snapshot after reconnect; websocket events cover subsequent changes."""
+    async def _reconcile_private_state(self, include_orders: bool = True):
+        """Refresh the REST account snapshot and optionally reconcile open orders."""
         try:
             account = await binance_futures_client.get_account_info()
             self._latest_account_snapshot = account
             await self._emit_callback("account", {"event": "REST_RECONCILIATION", "account": account})
-            orders = await binance_futures_client.get_open_orders()
-            self._latest_open_orders = orders
-            await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
+            if include_orders:
+                orders = await binance_futures_client.get_open_orders()
+                self._latest_open_orders = orders
+                await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
             self._private_last_event_at = datetime.utcnow().isoformat()
         except Exception as exc:
             logger.warning(f"Futures private REST reconciliation failed: {exc}")
+
+    async def _private_reconcile_loop(self):
+        """Refresh account fields absent from ACCOUNT_UPDATE every minute."""
+        cycle = 0
+        while self._running and self.private_ws is not None:
+            await asyncio.sleep(60)
+            if not self._running or self.private_ws is None:
+                return
+            cycle += 1
+            # Account info is refreshed every minute; all-symbol open orders are
+            # reconciled less frequently to avoid unnecessary request weight.
+            await self._reconcile_private_state(include_orders=(cycle % 5 == 0))
 
     async def _handle_private_message(self, message: str) -> bool:
         """Dispatch private account/order events. Return True to reconnect."""
