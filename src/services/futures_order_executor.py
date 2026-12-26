@@ -76,12 +76,12 @@ class FuturesOrderExecutor:
             if order.order_type.upper() == "MARKET" or order.price is None:
                 order.price = market_price
 
-            validation = await risk_management_system.validate_order(order)
-            if not validation.is_valid:
-                return self._failure(f"Risk rejected order: {validation.reason}")
-
             filters = await self._get_filters(order.symbol)
-            lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE")
+            order_type = order.order_type.upper()
+            lot = (
+                filters.get("MARKET_LOT_SIZE") if order_type == "MARKET"
+                else filters.get("LOT_SIZE")
+            ) or filters.get("LOT_SIZE") or filters.get("MARKET_LOT_SIZE")
             if not lot:
                 return self._failure(f"Missing quantity filters for {order.symbol}")
 
@@ -93,6 +93,26 @@ class FuturesOrderExecutor:
             quantity = (quantity / step).to_integral_value(rounding=ROUND_DOWN) * step
             if quantity < min_qty or quantity <= 0:
                 return self._failure(f"Quantity is below the Futures minimum for {order.symbol}.")
+            order.quantity = quantity
+
+            effective_price = market_price
+            if order_type == "LIMIT":
+                price_filter = filters.get("PRICE_FILTER") or {}
+                tick_size = Decimal(str(price_filter.get("tickSize") or "0"))
+                if tick_size <= 0:
+                    return self._failure(f"Missing price tick size for {order.symbol}")
+                requested_price = Decimal(str(order.price))
+                if requested_price <= 0:
+                    return self._failure("Limit price must be positive.")
+                effective_price = (
+                    (requested_price / tick_size).to_integral_value(rounding=ROUND_DOWN)
+                    * tick_size
+                )
+                min_price = Decimal(str(price_filter.get("minPrice") or "0"))
+                max_price = Decimal(str(price_filter.get("maxPrice") or "0"))
+                if effective_price < min_price or (max_price > 0 and effective_price > max_price):
+                    return self._failure(f"Limit price is outside the Futures price filter for {order.symbol}.")
+                order.price = effective_price
 
             notional_filter = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL") or {}
             min_notional = Decimal(str(
@@ -100,10 +120,16 @@ class FuturesOrderExecutor:
                 or notional_filter.get("minNotional")
                 or "0"
             ))
-            if quantity * market_price < min_notional:
+            order_notional = quantity * effective_price
+            if order_notional < min_notional:
                 return self._failure(
-                    f"Order notional {quantity * market_price} is below exchange minimum {min_notional}."
+                    f"Order notional {order_notional} is below exchange minimum {min_notional}."
                 )
+
+            # Validate the exact rounded quantity/price that will be submitted.
+            validation = await risk_management_system.validate_order(order)
+            if not validation.is_valid:
+                return self._failure(f"Risk rejected order: {validation.reason}")
 
             response = await binance_futures_client.create_order(
                 symbol=order.symbol,
