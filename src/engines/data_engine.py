@@ -299,6 +299,53 @@ class DataEngine:
             elif event_type == "ACCOUNT_UPDATE":
                 self._latest_account_event = payload
                 self._private_last_event_at = datetime.utcnow().isoformat()
+                # Merge incremental account updates into the last REST snapshot so
+                # dashboard positions/balances do not remain stale between reconnects.
+                if self._latest_account_snapshot is None:
+                    self._latest_account_snapshot = {"assets": [], "positions": []}
+                account_update = payload.get("a") or {}
+                assets = self._latest_account_snapshot.setdefault("assets", [])
+                for update in account_update.get("B") or []:
+                    asset_code = update.get("a")
+                    if not asset_code:
+                        continue
+                    asset = next((x for x in assets if x.get("asset") == asset_code), None)
+                    if asset is None:
+                        asset = {"asset": asset_code}
+                        assets.append(asset)
+                    if "wb" in update:
+                        asset["walletBalance"] = update["wb"]
+                    if "cw" in update:
+                        asset["crossWalletBalance"] = update["cw"]
+                positions = self._latest_account_snapshot.setdefault("positions", [])
+                for update in account_update.get("P") or []:
+                    symbol = update.get("s")
+                    position_side = update.get("ps", "BOTH")
+                    if not symbol:
+                        continue
+                    position = next(
+                        (
+                            x for x in positions
+                            if x.get("symbol") == symbol
+                            and x.get("positionSide", "BOTH") == position_side
+                        ),
+                        None,
+                    )
+                    if position is None:
+                        position = {"symbol": symbol, "positionSide": position_side}
+                        positions.append(position)
+                    field_map = {
+                        "pa": "positionAmt",
+                        "ep": "entryPrice",
+                        "cr": "initialMargin",
+                        "up": "unrealizedProfit",
+                        "mt": "marginType",
+                        "iw": "isolatedWallet",
+                        "ma": "maintMargin",
+                    }
+                    for source, target in field_map.items():
+                        if source in update:
+                            position[target] = update[source]
                 await self._emit_callback("account", payload)
             elif event_type == "MARGIN_CALL":
                 self._latest_account_event = payload
