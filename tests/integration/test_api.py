@@ -74,7 +74,7 @@ class TestPublicEndpoints:
 class TestOrderFlow:
     def test_create_order_success_with_auth(self):
         with patch("src.api.app.risk_management_system") as mock_risk, \
-             patch("src.api.app.smart_order_executor") as mock_exec, \
+             patch("src.api.app.futures_order_executor") as mock_exec, \
              patch("src.api.app.audit_logger") as mock_audit, \
              patch("src.api.app.metrics_collector"):
             mock_risk.validate_order = AsyncMock(
