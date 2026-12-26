@@ -261,16 +261,8 @@ async def startup_event():
     except Exception as e:
         logger.warning(f"⚠️ Data engine start failed: {e}")
 
-    # 交易引擎只允許在設定明確開啟時自動啟動；預設由使用者在後台手動啟動。
-    if settings.AUTO_START_TRADING:
-        try:
-            from src.engines import trading_engine
-            await trading_engine.start()
-            logger.info("✅ Trading engine auto-started by explicit configuration")
-        except Exception as e:
-            logger.warning(f"⚠️ Trading engine auto-start failed: {e}")
-    else:
-        logger.info("Trading engine auto-start is disabled; market data remains available.")
+    # 安全策略：API 服務啟動永遠不自動啟動交易引擎；只由使用者在後台手動啟動。
+    logger.info("Trading engine auto-start is disabled; market data remains available.")
 
     # 🔥 啟動 PnL Tracker 定時任務調度器
     try:
