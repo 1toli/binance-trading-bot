@@ -1127,6 +1127,12 @@ class TradingEngine:
         removed: List[Dict[str, Any]] = []
         updated: List[Dict[str, Any]] = []
 
+        mode = await binance_futures_client.get_position_mode()
+        if mode.get("dualSidePosition"):
+            raise RuntimeError(
+                "Hedge Mode is not supported by this engine yet; switch the Futures account to One-way Mode."
+            )
+
         remote_positions = await binance_futures_client.get_positions()
         remote: Dict[str, Dict[str, Any]] = {}
         tracked_symbols = set(self.config.symbols)
