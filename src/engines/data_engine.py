@@ -404,6 +404,13 @@ class DataEngine:
             logger.info(f"Futures {route} WebSocket connected")
             async for message in ws:
                 await self._handle_message(message)
+        finally:
+            # Do not retain a closed socket after a normal close or cancellation.
+            if route == "market":
+                self.ws = None
+            else:
+                self.depth_ws = None
+            self.route_states[route] = ConnectionState.DISCONNECTED
 
     def _build_streams(self, route: str = "market") -> List[str]:
         """Build stream names for a specific Binance Futures route."""
