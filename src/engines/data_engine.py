@@ -411,16 +411,17 @@ class DataEngine:
         base_ws_url = self.ws_url.rstrip("/") if route == "market" else self.depth_ws_url.rstrip("/")
         url = f"{base_ws_url}/stream?streams={'/'.join(streams)}"
         logger.info(f"Connecting to Futures {route} WebSocket: {url[:120]}...")
-        async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
-            if route == "market":
-                self.ws = ws
-            else:
-                self.depth_ws = ws
-            self.state = ConnectionState.CONNECTED
-            self.route_states[route] = ConnectionState.CONNECTED
-            logger.info(f"Futures {route} WebSocket connected")
-            async for message in ws:
-                await self._handle_message(message)
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
+                if route == "market":
+                    self.ws = ws
+                else:
+                    self.depth_ws = ws
+                self.state = ConnectionState.CONNECTED
+                self.route_states[route] = ConnectionState.CONNECTED
+                logger.info(f"Futures {route} WebSocket connected")
+                async for message in ws:
+                    await self._handle_message(message)
         finally:
             # Do not retain a closed socket after a normal close or cancellation.
             if route == "market":
