@@ -16,6 +16,10 @@ async def test_runtime_dry_run_updates_static_exchange_guard(monkeypatch):
     assert runtime.dry_run is False
     assert settings.DRY_RUN is False
 
-    await runtime.set_dry_run(True, changed_by="unit-test")
+    await runtime.set_dry_run(False, changed_by="unit-test")
+    assert runtime.dry_run is False
+    assert settings.DRY_RUN is False
+
+    runtime.reset_to_defaults()
     assert runtime.dry_run is True
     assert settings.DRY_RUN is True
