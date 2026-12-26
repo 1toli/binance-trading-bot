@@ -146,6 +146,8 @@ class DataEngine:
 
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
+            await asyncio.gather(self._heartbeat_task, return_exceptions=True)
+            self._heartbeat_task = None
 
         for task in self._connection_tasks:
             task.cancel()
@@ -265,6 +267,34 @@ class DataEngine:
             if event_type == "ORDER_TRADE_UPDATE":
                 self._latest_order_event = payload
                 self._private_last_event_at = datetime.utcnow().isoformat()
+                # Keep the REST-style open-order snapshot current from stream events.
+                order = payload.get("o") or {}
+                symbol = order.get("s")
+                order_id = order.get("i")
+                status = order.get("X")
+                if symbol and order_id is not None:
+                    self._latest_open_orders = [
+                        item for item in self._latest_open_orders
+                        if not (
+                            item.get("symbol") == symbol
+                            and str(item.get("orderId")) == str(order_id)
+                        )
+                    ]
+                    if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+                        self._latest_open_orders.append({
+                            "symbol": symbol,
+                            "orderId": order_id,
+                            "clientOrderId": order.get("c"),
+                            "side": order.get("S"),
+                            "type": order.get("o"),
+                            "status": status,
+                            "origQty": order.get("q"),
+                            "executedQty": order.get("z"),
+                            "avgPrice": order.get("ap"),
+                            "price": order.get("p"),
+                            "reduceOnly": order.get("R"),
+                            "updateTime": payload.get("T") or payload.get("E"),
+                        })
                 await self._emit_callback("order", payload)
             elif event_type == "ACCOUNT_UPDATE":
                 self._latest_account_event = payload
