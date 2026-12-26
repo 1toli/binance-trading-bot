@@ -93,3 +93,17 @@ def test_no_builtin_backdoor_api_key():
         info.get("name") == "development" and info.get("scope") == "admin"
         for info in AuthConfig.API_KEYS.values()
     )
+
+
+
+def test_dashboard_key_is_loaded_as_read_only(monkeypatch):
+    from src.api.auth import AuthConfig
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "DASHBOARD_API_KEY", "test-dashboard-key")
+    AuthConfig.API_KEYS.pop("test-dashboard-key", None)
+    AuthConfig.load_api_keys()
+
+    assert AuthConfig.API_KEYS["test-dashboard-key"]["scope"] == "read_only"
+    assert AuthConfig.API_KEYS["test-dashboard-key"]["name"] == "mobile_dashboard"
+    AuthConfig.API_KEYS.pop("test-dashboard-key", None)
