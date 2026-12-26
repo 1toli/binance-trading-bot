@@ -119,8 +119,8 @@ class Settings(BaseSettings):
     def BINANCE_FUTURES_PRIVATE_WS_URL(self) -> str:
         """USD-M Futures private stream base URL."""
         if self.BINANCE_TESTNET:
-            # Demo trading retains the listenKey path-style endpoint.
-            return "wss://fstream.binancefuture.com"
+            # Match the Demo REST API host so its listenKey is accepted.
+            return "wss://demo-fstream.binance.com"
         return "wss://fstream.binance.com/private/ws"
 
     # ==================== Telegram 通知配置 ====================
