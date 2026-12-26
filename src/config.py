@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     def BINANCE_FUTURES_WS_URL(self) -> str:
         """Binance USDⓈ-M Futures market-stream URL."""
         if self.BINANCE_TESTNET:
-            return "wss://demo-fstream.binance.com"
+            return "wss://demo-fstream.binance.com/market"
         return "wss://fstream.binance.com/market"
 
     # ==================== Telegram 通知配置 ====================
