@@ -89,6 +89,7 @@ class DataEngine:
         self._latest_account_event: Optional[dict] = None
         self._latest_order_event: Optional[dict] = None
         self._private_last_event_at: Optional[str] = None
+        self._private_last_reconciled_at: Optional[str] = None
         self.ws_url = settings.BINANCE_FUTURES_WS_URL
         self.depth_ws_url = (self.ws_url if settings.BINANCE_TESTNET else self.ws_url.replace("/market", "/public"))
         self._connection_tasks = []
@@ -271,7 +272,7 @@ class DataEngine:
                 orders = await binance_futures_client.get_open_orders()
                 self._latest_open_orders = orders
                 await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
-            self._private_last_event_at = datetime.utcnow().isoformat()
+            self._private_last_reconciled_at = datetime.utcnow().isoformat()
         except Exception as exc:
             logger.warning(f"Futures private REST reconciliation failed: {exc}")
 
@@ -748,6 +749,7 @@ class DataEngine:
             "enabled": bool(binance_futures_client.api_key and binance_futures_client.api_secret),
             "connected": self.private_ws is not None,
             "last_event_at": self._private_last_event_at,
+            "last_reconciled_at": self._private_last_reconciled_at,
             "account": self._latest_account_snapshot,
             "latest_account_event": self._latest_account_event,
             "latest_order_event": self._latest_order_event,
