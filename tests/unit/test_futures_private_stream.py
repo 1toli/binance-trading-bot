@@ -100,6 +100,7 @@ async def test_account_update_merges_incremental_balances_and_positions():
     assert position["positionAmt"] == "0.002"
     assert position["entryPrice"] == "50000"
     assert position["unrealizedProfit"] == "3.2"
+    assert engine._latest_account_snapshot["totalUnrealizedProfit"] == "3.2"
 
 
 @pytest.mark.asyncio
