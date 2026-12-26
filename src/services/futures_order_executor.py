@@ -102,7 +102,7 @@ class FuturesOrderExecutor:
                 executed_price = market_price
             quote = Decimal(str(response.get("cumQuote") or (executed_qty * executed_price)))
             status = str(response.get("status") or "")
-            success = executed_qty > 0 and status in {"FILLED", "PARTIALLY_FILLED"}
+            success = executed_qty > 0 and (status == "FILLED" or (status == "PARTIALLY_FILLED" and not order.reduce_only))
             return [ExecutionResult(
                 success=success,
                 order_id=str(response.get("orderId")) if response.get("orderId") is not None else None,
