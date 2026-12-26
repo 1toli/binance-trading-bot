@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     # ==================== Binance API 配置 ====================
     BINANCE_API_KEY: Optional[str] = None
     BINANCE_API_SECRET: Optional[str] = None
+    # Legacy shared switch: for USDⓈ-M Futures, True selects Binance Demo
+    # endpoints (not the older Spot Testnet service).
     BINANCE_TESTNET: bool = True
 
     @property
