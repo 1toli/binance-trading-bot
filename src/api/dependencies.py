@@ -7,7 +7,6 @@ API 依賴項模組
 from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import APIKeyHeader
 
-from src.config import settings
 from src.api.auth import (
     get_current_user,
     get_optional_user,
@@ -34,10 +33,7 @@ async def verify_api_key(
         async def protected_route(_: str = Depends(verify_api_key)):
             ...
     """
-    # 開發環境允許無認證
-    if settings.ENVIRONMENT == "development":
-        return "development"
-    
+    # Protected routes require a configured API key in every environment.
     if not api_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
