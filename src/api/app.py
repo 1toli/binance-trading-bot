@@ -4,7 +4,8 @@ import asyncio
 import os
 from fastapi import FastAPI, HTTPException, Depends, status, WebSocket, WebSocketDisconnect, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, JSONResponse
+from fastapi.responses import Response, JSONResponse, HTMLResponse
+from pathlib import Path
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
@@ -1341,6 +1342,18 @@ async def get_private_data_status(user: TokenData = RequireAuth):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to read private Futures account status",
         )
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+async def mobile_dashboard():
+    """Serve the read-only mobile Futures monitoring page."""
+    dashboard_path = Path(__file__).resolve().parents[2] / "templates" / "futures_dashboard.html"
+    if not dashboard_path.is_file():
+        raise HTTPException(status_code=404, detail="Mobile dashboard file not found")
+    return HTMLResponse(
+        dashboard_path.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/v1/dashboard/summary")
