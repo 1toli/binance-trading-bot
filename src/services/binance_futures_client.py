@@ -134,6 +134,22 @@ class BinanceFuturesClient:
             "GET", "/fapi/v1/openOrders", params=params, signed=True
         )
 
+    async def get_all_orders(
+        self, symbol: str, limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        return await self._request(
+            "GET",
+            "/fapi/v1/allOrders",
+            {"symbol": symbol.upper(), "limit": limit},
+            signed=True,
+        )
+
+    async def get_ticker_24h(self, symbol: Optional[str] = None) -> Any:
+        params = {"symbol": symbol.upper()} if symbol else {}
+        return await self._request("GET", "/fapi/v1/ticker/24hr", params)
+
     async def get_order(
         self, symbol: str, order_id: Optional[int] = None,
         orig_client_order_id: Optional[str] = None,
