@@ -8,7 +8,7 @@ import numpy as np
 from src.logger import logger
 from src.config import settings
 from src.config import settings
-from src.services.binance_client import binance_client
+from src.services.binance_futures_client import binance_futures_client
 from src.services.cache_service import cache_service
 
 
@@ -110,103 +110,31 @@ class PositionSizeController(RiskLayer):
             )
 
     async def _get_portfolio_value(self) -> float:
-        """获取投资组合价值（從 Binance API 獲取實際餘額）"""
-        try:
-            # 獲取帳戶餘額
-            balances = await binance_client.get_balances()
-
-            if not balances:
-                logger.warning("Unable to fetch balances, using default value")
-                return 10000.0
-
-            total_usdt_value = 0.0
-
-            for balance in balances:
-                asset = balance.get("asset", "")
-                total = float(balance.get("total", 0))
-
-                if total <= 0:
-                    continue
-
-                # 處理活期理財代幣 (LD 開頭)
-                base_asset = asset[2:] if asset.startswith("LD") else asset
-
-                # 計算 USDT 價值
-                if base_asset == "USDT":
-                    total_usdt_value += total
-                else:
-                    # 嘗試獲取該資產的 USDT 價格
-                    try:
-                        ticker = await binance_client.get_ticker_price(f"{base_asset}USDT")
-                        if isinstance(ticker, dict) and "price" in ticker:
-                            price = float(ticker["price"])
-                            total_usdt_value += total * price
-                    except Exception:
-                        # 如果無法獲取價格，嘗試 BTC 計價
-                        try:
-                            ticker = await binance_client.get_ticker_price(f"{base_asset}BTC")
-                            if isinstance(ticker, dict) and "price" in ticker:
-                                btc_price = float(ticker["price"])
-                                btc_usdt = await binance_client.get_ticker_price("BTCUSDT")
-                                if isinstance(btc_usdt, dict) and "price" in btc_usdt:
-                                    total_usdt_value += total * btc_price * float(btc_usdt["price"])
-                        except Exception:
-                            pass
-
-            # 確保返回一個合理的最小值
-            return max(total_usdt_value, 100.0)
-
-        except Exception as e:
-            logger.error(f"Failed to get portfolio value: {e}")
-            return 10000.0  # 發生錯誤時返回默認值
+        """取得 USDⓈ-M Futures 帳戶保證金權益；模擬模式使用固定紙上資金。"""
+        if settings.DRY_RUN:
+            return 10000.0
+        account = await binance_futures_client.get_account_info()
+        value = float(
+            account.get("totalMarginBalance")
+            or account.get("totalWalletBalance")
+            or 0
+        )
+        if value <= 0:
+            raise RuntimeError("Futures account margin balance is unavailable")
+        return value
 
     async def _get_total_exposure(self) -> float:
-        """获取当前总暴露（從 Binance 獲取實際持倉）"""
-        try:
-            # 獲取投資組合總價值
-            portfolio_value = await self._get_portfolio_value()
-            if portfolio_value <= 0:
-                return 0.0
-
-            # 獲取帳戶餘額
-            balances = await binance_client.get_balances()
-            if not balances:
-                return 0.0
-
-            # 計算非穩定幣的暴露
-            exposed_value = 0.0
-
-            for balance in balances:
-                asset = balance.get("asset", "")
-                total = float(balance.get("total", 0))
-
-                if total <= 0:
-                    continue
-
-                # 處理活期理財代幣
-                base_asset = asset[2:] if asset.startswith("LD") else asset
-
-                # 跳過穩定幣（USDT, USDC, BUSD 等）
-                if base_asset in ["USDT", "USDC", "BUSD", "DAI", "TUSD"]:
-                    continue
-
-                # 計算該資產的 USDT 價值
-                try:
-                    ticker = await binance_client.get_ticker_price(f"{base_asset}USDT")
-                    if isinstance(ticker, dict) and "price" in ticker:
-                        price = float(ticker["price"])
-                        exposed_value += total * price
-                except Exception:
-                    pass
-
-            # 計算暴露比例
-            exposure = exposed_value / portfolio_value if portfolio_value > 0 else 0.0
-            return min(exposure, 1.0)
-
-        except Exception as e:
-            logger.error(f"Failed to get total exposure: {e}")
-            return 0.2  # 發生錯誤時返回保守估計值
-
+        """以 Futures 未平倉名義價值計算總曝險。"""
+        if settings.DRY_RUN:
+            return 0.0
+        portfolio_value = await self._get_portfolio_value()
+        positions = await binance_futures_client.get_positions()
+        exposed_value = 0.0
+        for position in positions:
+            amount = abs(float(position.get("positionAmt") or 0))
+            mark_price = float(position.get("markPrice") or 0)
+            exposed_value += amount * mark_price
+        return min(exposed_value / portfolio_value, 1.0) if portfolio_value > 0 else 1.0
 
 class DrawdownProtection(RiskLayer):
     """第2层：回撤保护"""
@@ -370,39 +298,22 @@ class CorrelationAnalyzer(RiskLayer):
             )
 
     async def _get_current_positions(self) -> List[Dict]:
-        """获取当前持仓（從 Binance 獲取實際持倉）"""
-        try:
-            balances = await binance_client.get_balances()
-            positions = []
-
-            for balance in balances:
-                asset = balance.get("asset", "")
-                total = float(balance.get("total", 0))
-
-                # 跳過零餘額和穩定幣
-                base_asset = asset[2:] if asset.startswith("LD") else asset
-                if total <= 0 or base_asset in ["USDT", "USDC", "BUSD", "DAI", "TUSD"]:
-                    continue
-
-                # 計算 USDT 價值
-                try:
-                    ticker = await binance_client.get_ticker_price(f"{base_asset}USDT")
-                    if isinstance(ticker, dict) and "price" in ticker:
-                        value = total * float(ticker["price"])
-                        if value > 10:  # 只包含價值超過 $10 的持倉
-                            positions.append({
-                                "symbol": f"{base_asset}USDT",
-                                "quantity": total,
-                                "value": value
-                            })
-                except Exception:
-                    pass
-
-            return positions
-
-        except Exception as e:
-            logger.error(f"Failed to get current positions: {e}")
+        """取得 USDⓈ-M Futures 未平倉倉位，供相關性風控使用。"""
+        if settings.DRY_RUN:
             return []
+        positions = await binance_futures_client.get_positions()
+        active = []
+        for position in positions:
+            amount = abs(float(position.get("positionAmt") or 0))
+            mark_price = float(position.get("markPrice") or 0)
+            value = amount * mark_price
+            if amount > 0 and value > 10:
+                active.append({
+                    "symbol": str(position.get("symbol", "")).upper(),
+                    "quantity": amount,
+                    "value": value,
+                })
+        return active
 
     async def _get_correlation(self, symbol1: str, symbol2: str) -> float:
         """获取两个资产的相关系数（使用歷史價格數據）"""
@@ -420,8 +331,8 @@ class CorrelationAnalyzer(RiskLayer):
 
         try:
             # Get historical K-lines (recent 50 1h candles)
-            klines1 = await binance_client.get_klines(symbol1, "1h", limit=50)
-            klines2 = await binance_client.get_klines(symbol2, "1h", limit=50)
+            klines1 = await binance_futures_client.get_klines(symbol1, "1h", limit=50)
+            klines2 = await binance_futures_client.get_klines(symbol2, "1h", limit=50)
 
             if not klines1 or not klines2:
                 return 0.0
@@ -533,7 +444,7 @@ class BlackSwanProtection(RiskLayer):
         """获取当前波动率（使用最近 K 線計算）"""
         try:
             # 獲取最近 20 根 5 分鐘 K 線
-            klines = await binance_client.get_klines(symbol, "5m", limit=20)
+            klines = await binance_futures_client.get_klines(symbol, "5m", limit=20)
             if not klines or len(klines) < 10:
                 return 0.02
 
@@ -560,7 +471,7 @@ class BlackSwanProtection(RiskLayer):
 
         try:
             # Get recent 200 1h candles (~8 days)
-            klines = await binance_client.get_klines(symbol, "1h", limit=200)
+            klines = await binance_futures_client.get_klines(symbol, "1h", limit=200)
             if not klines or len(klines) < 50:
                 return 0.02
 
@@ -584,7 +495,7 @@ class BlackSwanProtection(RiskLayer):
         """获取当前成交量（最近 1 小時）"""
         try:
             # 獲取最近 1 根 1 小時 K 線
-            klines = await binance_client.get_klines(symbol, "1h", limit=1)
+            klines = await binance_futures_client.get_klines(symbol, "1h", limit=1)
             if not klines:
                 return 1000.0
 
@@ -607,7 +518,7 @@ class BlackSwanProtection(RiskLayer):
 
         try:
             # Get recent 24 1h candles
-            klines = await binance_client.get_klines(symbol, "1h", limit=24)
+            klines = await binance_futures_client.get_klines(symbol, "1h", limit=24)
             if not klines:
                 return 1000.0
 
