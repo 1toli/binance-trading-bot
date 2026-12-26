@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     def BINANCE_FUTURES_WS_URL(self) -> str:
         """Binance USDⓈ-M Futures market-stream URL."""
         if self.BINANCE_TESTNET:
-            return "wss://fstream.binancefuture.com"
+            return "wss://demo-fstream.binance.com"
         return "wss://fstream.binance.com/market"
 
     @property
