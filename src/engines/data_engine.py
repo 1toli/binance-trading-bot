@@ -346,6 +346,15 @@ class DataEngine:
                     for source, target in field_map.items():
                         if source in update:
                             position[target] = update[source]
+                try:
+                    self._latest_account_snapshot["totalUnrealizedProfit"] = str(
+                        sum(
+                            Decimal(str(position.get("unrealizedProfit") or "0"))
+                            for position in positions
+                        )
+                    )
+                except (InvalidOperation, TypeError, ValueError):
+                    pass
                 await self._emit_callback("account", payload)
             elif event_type == "MARGIN_CALL":
                 self._latest_account_event = payload
