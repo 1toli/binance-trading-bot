@@ -178,7 +178,7 @@ class TradingEngine:
 
         # Live Futures execution remains disabled until a separate authorization
         # gate, live-specific risk controls, and emergency-close path are audited.
-        if not self.config.paper_trading and not settings.BINANCE_TESTNET:
+        if not runtime_settings.dry_run and not settings.BINANCE_TESTNET:
             raise RuntimeError(
                 "Live Futures engine startup is blocked. Use paper mode or Futures Demo."
             )
@@ -224,7 +224,7 @@ class TradingEngine:
                 action="TRADING_ENGINE_START",
                 details={
                     'symbols': self.config.symbols,
-                    'paper_trading': self.config.paper_trading
+                    'paper_trading': runtime_settings.dry_run
                 }
             )
 
@@ -251,7 +251,7 @@ class TradingEngine:
         await self.data_engine.stop()
 
         # 關閉所有持倉（如果不是模擬交易）
-        if not self.config.paper_trading:
+        if not runtime_settings.dry_run:
             await self._close_all_positions("Engine stopped")
 
         # 記錄審計日誌
@@ -764,7 +764,7 @@ class TradingEngine:
                     return
 
                 # 執行訂單
-                if self.config.paper_trading:
+                if runtime_settings.dry_run:
                     # 模擬交易
                     result = await self._paper_trade(order)
                     order_success = result.get('success', False)
@@ -868,7 +868,7 @@ class TradingEngine:
                 )
 
                 # Execute close/reduce order and reconcile the actual fill quantity.
-                if self.config.paper_trading:
+                if runtime_settings.dry_run:
                     result = await self._paper_trade(order)
                     order_id = result.get("order_id", "paper")
                     executed_price = Decimal(str(result.get("executed_price", current_price)))
@@ -1092,7 +1092,7 @@ class TradingEngine:
     async def _update_account_info(self):
         """更新 USDⓈ-M Futures 賬戶信息"""
         try:
-            if self.config.paper_trading:
+            if runtime_settings.dry_run:
                 if self._account_balance == 0:
                     self._account_balance = Decimal("10000")
                     self._available_balance = Decimal("10000")
@@ -1114,7 +1114,7 @@ class TradingEngine:
 
     async def _sync_positions_from_binance(self):
         """啟動時從 USDⓈ-M Futures 實際持倉同步，避免使用現貨餘額推斷合約倉位。"""
-        if self.config.paper_trading:
+        if runtime_settings.dry_run:
             logger.info("Paper trading mode - skipping Futures position sync")
             return
         try:
@@ -1130,7 +1130,7 @@ class TradingEngine:
 
     async def sync_positions_manual(self) -> Dict[str, Any]:
         """將本地追蹤狀態與 Binance USDⓈ-M Futures 實際持倉同步。"""
-        if self.config.paper_trading:
+        if runtime_settings.dry_run:
             return {
                 "synced": [],
                 "removed": [],
