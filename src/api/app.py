@@ -1343,6 +1343,56 @@ async def get_private_data_status(user: TokenData = RequireAuth):
         )
 
 
+@app.get("/api/v1/dashboard/summary")
+async def get_dashboard_summary(user: TokenData = RequireAuth):
+    """Single authenticated polling endpoint for the mobile trading dashboard."""
+    try:
+        from src.engines import data_engine, trading_engine
+
+        private = data_engine.get_private_status()
+        account = private.get("account") or {}
+        positions = account.get("positions") or []
+        active_positions = [
+            position for position in positions
+            if float(position.get("positionAmt") or 0) != 0
+        ]
+        balances = account.get("assets") or []
+        usdt_balance = next(
+            (asset for asset in balances if asset.get("asset") == "USDT"),
+            {},
+        )
+        return {
+            "success": True,
+            "market": {
+                "connected": data_engine.get_status().get("state") == "connected",
+                "prices": data_engine.get_all_prices(),
+            },
+            "private_stream": {
+                "enabled": private.get("enabled", False),
+                "connected": private.get("connected", False),
+                "last_event_at": private.get("last_event_at"),
+            },
+            "account": {
+                "available_balance": usdt_balance.get("availableBalance"),
+                "wallet_balance": usdt_balance.get("walletBalance"),
+                "total_margin_balance": account.get("totalMarginBalance"),
+                "total_unrealized_profit": account.get("totalUnrealizedProfit"),
+            },
+            "positions": active_positions,
+            "open_orders": private.get("open_orders") or [],
+            "latest_order_event": private.get("latest_order_event"),
+            "latest_account_event": private.get("latest_account_event"),
+            "trading": trading_engine.get_status(),
+            "server_time": datetime.utcnow().isoformat(),
+        }
+    except Exception as e:
+        logger.error(f"Dashboard summary failed: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to build dashboard summary",
+        )
+
+
 @app.get("/api/v1/data/signal/{symbol}")
 async def get_latest_signal(symbol: str):
     """獲取最新交易信號"""
