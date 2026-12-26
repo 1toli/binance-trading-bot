@@ -108,6 +108,13 @@ class Settings(BaseSettings):
             return "wss://stream.testnet.binance.vision/ws"
         return "wss://stream.binance.com:9443/ws"
 
+    @property
+    def BINANCE_FUTURES_WS_URL(self) -> str:
+        """Binance USDⓈ-M Futures market-stream URL."""
+        if self.BINANCE_TESTNET:
+            return "wss://demo-fstream.binance.com"
+        return "wss://fstream.binance.com/market"
+
     # ==================== Telegram 通知配置 ====================
     TELEGRAM_TOKEN: Optional[str] = None
     TELEGRAM_CHAT_ID: Optional[str] = None
