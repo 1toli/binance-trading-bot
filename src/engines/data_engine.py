@@ -154,8 +154,8 @@ class DataEngine:
 
         # 構建訂閱流
         streams = self._build_streams()
-        # 移除 ws_url 結尾的 /ws，因為多流訂閱使用 /stream 格式
-        base_ws_url = self.ws_url.rstrip('/ws')
+        # USDⓈ-M Futures Kline streams belong to the routed /market endpoint.
+        base_ws_url = self.ws_url.rstrip("/")
         url = f"{base_ws_url}/stream?streams={'/'.join(streams)}"
 
         logger.info(f"Connecting to WebSocket: {url[:100]}...")
