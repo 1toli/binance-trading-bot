@@ -380,10 +380,19 @@ class BinanceConnection:
             logger.error(f"Failed to connect to Binance: {e}")
             raise
 
+    async def disconnect(self):
+        """Mark the health-check connection as disconnected.
+
+        The Futures client is shared application infrastructure and is not
+        closed here; this method only updates this adapter's lifecycle state.
+        """
+        self.status = ConnectionStatus.DISCONNECTED
+        logger.info("Disconnected Binance primary health-check adapter")
+
     async def execute(self, order: Dict) -> Dict:
-        """Backup direct execution is disabled; use FuturesOrderExecutor."""
+        """Direct execution is disabled; use FuturesOrderExecutor."""
         raise RuntimeError(
-            "Backup direct order execution is disabled. "
+            "Direct order execution is disabled. "
             "Submit orders through futures_order_executor so all risk gates apply."
         )
 
