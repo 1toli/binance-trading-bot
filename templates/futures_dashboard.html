@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>Binance USDT 永續｜手機監控</title>
+<style>
+:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0b1220;color:#e5edf8}
+*{box-sizing:border-box}body{margin:0;padding:18px 14px 36px;max-width:760px;margin-inline:auto}
+h1{font-size:22px;margin:8px 0 5px}.muted{color:#9aabc2;font-size:13px}
+.panel{background:#141f30;border:1px solid #26364d;border-radius:14px;padding:14px;margin:14px 0}
+input,button{font:inherit;border-radius:10px;padding:12px;border:1px solid #34465f}
+input{background:#0c1728;color:#fff;width:100%;margin:10px 0}
+button{background:#2563eb;color:white;border:0;font-weight:650;margin:4px 5px 4px 0}
+button.secondary{background:#34445b}.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.metric{background:#0c1728;border-radius:10px;padding:12px;min-width:0}.metric small{display:block;color:#9aabc2}
+.metric strong{display:block;font-size:18px;margin-top:6px;overflow-wrap:anywhere}
+.status{font-size:13px;margin-top:8px}.ok{color:#55d6a1}.bad{color:#ff8585}
+.item{padding:10px 0;border-top:1px solid #26364d;font-size:13px;overflow-wrap:anywhere}
+.item strong{font-size:14px}.empty{color:#9aabc2;padding:12px 0}
+h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
+</style>
+</head>
+<body>
+<h1>USDT 永續合約監控</h1>
+<div class="muted">只讀手機後台 · 不提供下單功能 · 不會自動啟動交易</div>
+<section class="panel">
+  <strong>連接 API</strong>
+  <input id="apiKey" type="password" autocomplete="off" placeholder="輸入後台 API Key（不會傳到其他網站）">
+  <button id="connect">連接並監控</button><button id="disconnect" class="secondary">斷開</button>
+  <div id="status" class="status">尚未連接</div>
+</section>
+<section class="panel">
+  <div class="grid">
+    <div class="metric"><small>USDT 可用餘額</small><strong id="available">—</strong></div>
+    <div class="metric"><small>USDT 錢包餘額</small><strong id="wallet">—</strong></div>
+    <div class="metric"><small>未實現盈虧</small><strong id="pnl">—</strong></div>
+    <div class="metric"><small>交易引擎</small><strong id="engine">—</strong></div>
+  </div>
+  <div id="updated" class="muted">尚無資料</div>
+</section>
+<section class="panel"><h2>當前持倉</h2><div id="positions" class="empty">等待資料</div></section>
+<section class="panel"><h2>未完成訂單</h2><div id="orders" class="empty">等待資料</div></section>
+<section class="panel">
+  <h2>連接狀態</h2>
+  <div id="connection" class="muted">等待資料</div>
+  <div class="muted" style="margin-top:8px">此頁只讀取帳戶與行情快照。交易仍需在受風控保護的 API 流程中明確操作。</div>
+</section>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  let timer = null, key = "";
+  const fmt = value => {
+    if (value === null || value === undefined || value === "") return "—";
+    const n = Number(value);
+    return Number.isFinite(n) ? n.toLocaleString("en-US",{maximumFractionDigits:6}) : String(value);
+  };
+  const showItems = (id, rows, render) => {
+    const root = $(id); root.replaceChildren();
+    if (!rows || !rows.length) { root.className="empty"; root.textContent="目前沒有資料"; return; }
+    root.className="";
+    rows.forEach(row => {
+      const item=document.createElement("div"); item.className="item";
+      item.textContent=render(row); root.appendChild(item);
+    });
+  };
+  async function refresh() {
+    if (!key) return;
+    try {
+      const response=await fetch("/api/v1/dashboard/summary",{
+        headers:{"X-API-Key":key},cache:"no-store"
+      });
+      if (!response.ok) throw new Error(response.status===401||response.status===403 ? "API Key 無效或權限不足" : "API 錯誤："+response.status);
+      const d=await response.json(), a=d.account||{}, p=d.private_stream||{};
+      $("available").textContent=fmt(a.available_balance);
+      $("wallet").textContent=fmt(a.wallet_balance);
+      $("pnl").textContent=fmt(a.total_unrealized_profit);
+      const t=d.trading||{}, cfg=t.config||{};
+      $("engine").textContent=(t.running?"運行中":"已停止")+" · "+(cfg.dry_run?"模擬":"非模擬");
+      showItems("positions",d.positions,(x)=>
+        (x.symbol||"")+" · "+(Number(x.positionAmt)>0?"多":"空")+" · 數量 "+fmt(x.positionAmt)+
+        " · 開倉 "+fmt(x.entryPrice)+" · 未實現 "+fmt(x.unrealizedProfit));
+      showItems("orders",d.open_orders,(x)=>
+        (x.symbol||"")+" · "+(x.side||"")+" "+(x.type||"")+" · "+(x.status||"")+" · 數量 "+fmt(x.origQty)+" · 成交 "+fmt(x.executedQty));
+      $("connection").textContent="行情："+(d.market?.connected?"已連接":"未連接")+
+        "；帳戶資料流："+(p.enabled?(p.connected?"已連接":"未連接"):"未設定 API 憑證")+
+        "；最近事件："+(p.last_event_at||"尚無");
+      $("status").textContent="已連接 · 每 5 秒更新";
+      $("status").className="status ok";
+      $("updated").textContent="更新時間："+(d.server_time||new Date().toISOString());
+    } catch (e) {
+      $("status").textContent=e.message; $("status").className="status bad";
+    }
+  }
+  $("connect").addEventListener("click",()=>{
+    key=$("apiKey").value.trim();
+    if (!key) { $("status").textContent="請先輸入 API Key"; $("status").className="status bad"; return; }
+    if(timer) clearInterval(timer);
+    refresh(); timer=setInterval(refresh,5000);
+  });
+  $("disconnect").addEventListener("click",()=>{
+    key=""; if(timer) clearInterval(timer); timer=null; $("apiKey").value="";
+    $("status").textContent="已斷開"; $("status").className="status";
+  });
+})();
+</script>
+</body>
+</html>
