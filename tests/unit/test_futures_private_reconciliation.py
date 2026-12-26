@@ -1,8 +1,12 @@
 """Tests for periodic USDⓈ-M Futures private account reconciliation."""
 
+import importlib
+
 import pytest
 
 from src.engines.data_engine import DataEngine
+
+data_engine_module = importlib.import_module('src.engines.data_engine')
 from src.services.binance_futures_client import binance_futures_client
 
 
@@ -50,7 +54,7 @@ async def test_periodic_reconciliation_refreshes_account_without_fetching_orders
     async def fake_reconcile(include_orders=True):
         calls.append(include_orders)
 
-    monkeypatch.setattr("src.engines.data_engine.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr(data_engine_module.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(engine, "_reconcile_private_state", fake_reconcile)
 
     await engine._private_reconcile_loop()
