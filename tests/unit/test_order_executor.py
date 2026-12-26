@@ -357,7 +357,13 @@ class TestSmartOrderExecutor:
     async def test_large_order_splitting_routes_every_chunk_to_futures(self, large_order, order_executor):
         executor = MagicMock()
         executor.execute_order = AsyncMock(side_effect=lambda order: [self._fill(order)])
-        with patch("src.services.futures_order_executor.futures_order_executor", executor):
+        # A 0.4 liquidity score selects the five-chunk branch; the fixture's
+        # raw book score is intentionally not used to define this unit test.
+        with patch("src.services.futures_order_executor.futures_order_executor", executor), \\
+             patch.object(
+                 order_executor.order_book_analyzer, "analyze_depth",
+                 AsyncMock(return_value={"liquidity_score": 0.4}),
+             ):
             results = await order_executor.execute_large_order(large_order)
 
         assert len(results) == 5
