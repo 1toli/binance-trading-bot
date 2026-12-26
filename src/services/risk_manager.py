@@ -66,6 +66,12 @@ class PositionSizeController(RiskLayer):
             # Reduce-only orders are not exempt from risk checks: verify that
             # the live Futures position exists and that this order only reduces it.
             if order.reduce_only:
+                if settings.DRY_RUN:
+                    return ValidationResult(
+                        is_valid=False,
+                        reason="Exchange reduce-only orders are disabled while DRY_RUN is enabled",
+                        risk_score=1.0,
+                    )
                 positions = await binance_futures_client.get_positions(order.symbol)
                 live_position = next(
                     (p for p in positions if abs(float(p.get("positionAmt") or 0)) > 0),
