@@ -113,6 +113,9 @@ class RuntimeSettings:
 
             old_value = self._dry_run
             self._dry_run = value
+            # Keep static safety checks in the risk manager and Futures client
+            # synchronized with the authenticated runtime setting API.
+            settings.DRY_RUN = value
 
             # 記錄變更
             self._record_change("dry_run", old_value, value, changed_by)
