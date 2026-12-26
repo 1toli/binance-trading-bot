@@ -16,7 +16,9 @@ The dashboard key is assigned the `read_only` scope. It can read the authenticat
 
 ## Binance account data
 
-Configure the Binance USDⓈ-M Futures Demo API key and secret in the server environment. For account balances and private order/position events, the Binance key needs the appropriate Futures read permission. Keep withdrawals disabled. Do not put Binance credentials in the dashboard page or browser.
+Configure a **Binance USDⓈ-M Futures Demo** API key and secret in the server environment. This project uses the Demo REST host `https://demo-fapi.binance.com` and Demo WebSocket host `wss://demo-fstream.binance.com` when `BINANCE_TESTNET=true`. A Spot Testnet key from `testnet.binance.vision` is not a Futures Demo key.
+
+For account balances and private order/position events, grant only the required USDⓈ-M Futures read permission. Demo order testing additionally requires the Demo Futures trading permission. Keep withdrawals disabled, prefer an IP allowlist, and never put Binance credentials in the dashboard page or browser. The dashboard uses a separate `DASHBOARD_API_KEY` with read-only scope. Account REST snapshots are refreshed periodically while the private stream is connected.
 
 ## Use
 
