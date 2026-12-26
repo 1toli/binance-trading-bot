@@ -20,6 +20,7 @@ import pandas as pd
 import numpy as np
 
 from src.config import settings
+from src.services.binance_futures_client import binance_futures_client
 from src.logger import logger
 from src.features.technical import TechnicalFeatures
 from src.features.feature_store import feature_store
@@ -76,6 +77,8 @@ class DataEngine:
         # Separate routed USD-M Futures sockets: regular market and public depth.
         self.ws = None
         self.depth_ws = None
+        self.private_ws = None
+        self.listen_key: Optional[str] = None
         self.ws_url = settings.BINANCE_FUTURES_WS_URL
         self.depth_ws_url = self.ws_url.replace("/market", "/public")
         self._connection_tasks = []
@@ -92,6 +95,8 @@ class DataEngine:
         self._callbacks: Dict[str, List[Callable]] = {
             'kline': [],
             'depth': [],
+            'order': [],
+            'account': [],
             'signal': [],
             'error': []
         }
@@ -121,6 +126,10 @@ class DataEngine:
         self._connection_tasks = [asyncio.create_task(self._connect_loop("market"))]
         if self.config.include_depth:
             self._connection_tasks.append(asyncio.create_task(self._connect_loop("public")))
+        if binance_futures_client.api_key and binance_futures_client.api_secret:
+            self._connection_tasks.append(asyncio.create_task(self._private_connect_loop()))
+        else:
+            logger.info("Futures private stream disabled: API credentials are not configured")
 
         # 啟動心跳檢測
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
@@ -138,11 +147,18 @@ class DataEngine:
         if self._connection_tasks:
             await asyncio.gather(*self._connection_tasks, return_exceptions=True)
         self._connection_tasks.clear()
-        for connection in (self.ws, self.depth_ws):
+        for connection in (self.ws, self.depth_ws, self.private_ws):
             if connection:
                 await connection.close()
         self.ws = None
         self.depth_ws = None
+        self.private_ws = None
+        if self.listen_key:
+            try:
+                await binance_futures_client.close_listen_key(self.listen_key)
+            except Exception as exc:
+                logger.warning(f"Could not close Futures listenKey during shutdown: {exc}")
+            self.listen_key = None
 
         await feature_store.close()
         logger.info("DataEngine stopped")
@@ -161,6 +177,97 @@ class DataEngine:
                 self.state = ConnectionState.RECONNECTING
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, self._max_reconnect_delay)
+
+    async def _private_connect_loop(self):
+        """Reconnect the USD-M Futures private stream and reconcile after gaps."""
+        retry_delay = 1
+        while self._running:
+            keepalive_task = None
+            try:
+                self.listen_key = await binance_futures_client.create_listen_key()
+                base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
+                if settings.BINANCE_TESTNET:
+                    url = f"{base}/{self.listen_key}"
+                else:
+                    url = f"{base}?listenKey={self.listen_key}&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE"
+                logger.info("Connecting to Binance USD-M Futures private user stream")
+                async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
+                    self.private_ws = ws
+                    retry_delay = 1
+                    logger.info("Futures private user stream connected")
+                    keepalive_task = asyncio.create_task(self._private_keepalive_loop())
+                    await self._reconcile_private_state()
+                    async for message in ws:
+                        if not self._running:
+                            break
+                        if await self._handle_private_message(message):
+                            break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error(f"Futures private WebSocket error: {exc}")
+            finally:
+                if keepalive_task:
+                    keepalive_task.cancel()
+                    await asyncio.gather(keepalive_task, return_exceptions=True)
+                self.private_ws = None
+                if self.listen_key:
+                    try:
+                        await binance_futures_client.close_listen_key(self.listen_key)
+                    except Exception as exc:
+                        logger.warning(f"Could not close stale Futures listenKey: {exc}")
+                    self.listen_key = None
+            if self._running:
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, self._max_reconnect_delay)
+
+    async def _private_keepalive_loop(self):
+        """Refresh the 60-minute listenKey well before expiry."""
+        while self._running and self.listen_key:
+            await asyncio.sleep(30 * 60)
+            if not self._running or not self.listen_key:
+                return
+            try:
+                await binance_futures_client.keepalive_listen_key(self.listen_key)
+            except Exception as exc:
+                logger.error(f"Futures listenKey keepalive failed; reconnecting: {exc}")
+                if self.private_ws:
+                    await self.private_ws.close()
+                return
+
+    async def _reconcile_private_state(self):
+        """REST snapshot after reconnect; websocket events cover subsequent changes."""
+        try:
+            account = await binance_futures_client.get_account_info()
+            await self._emit_callback("account", {"event": "REST_RECONCILIATION", "account": account})
+            orders = await binance_futures_client.get_open_orders()
+            await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
+        except Exception as exc:
+            logger.warning(f"Futures private REST reconciliation failed: {exc}")
+
+    async def _handle_private_message(self, message: str) -> bool:
+        """Dispatch private account/order events. Return True to reconnect."""
+        try:
+            payload = json.loads(message)
+            if isinstance(payload, dict) and "data" in payload:
+                payload = payload["data"]
+            if not isinstance(payload, dict):
+                return False
+            event_type = payload.get("e")
+            if event_type == "ORDER_TRADE_UPDATE":
+                await self._emit_callback("order", payload)
+            elif event_type == "ACCOUNT_UPDATE":
+                await self._emit_callback("account", payload)
+            elif event_type == "MARGIN_CALL":
+                await self._emit_callback("account", payload)
+            elif event_type == "listenKeyExpired":
+                logger.warning("Futures listenKey expired; creating a new stream")
+                return True
+            return False
+        except Exception as exc:
+            logger.error(f"Error handling Futures private event: {exc}")
+            await self._emit_callback("error", {"error": str(exc), "source": "private"})
+            return False
 
     async def _connect(self, route: str = "market"):
         """Connect to the correct routed USD-M Futures stream endpoint."""
@@ -430,6 +537,15 @@ class DataEngine:
         """註冊 K 線回調"""
         self._callbacks['kline'].append(callback)
 
+    def on_order(self, callback: Callable):
+        """Register Futures order lifecycle callbacks."""
+        self._callbacks["order"].append(callback)
+
+    def on_account(self, callback: Callable):
+        """Register Futures account and position callbacks."""
+
+        self._callbacks["account"].append(callback)
+
     def on_signal(self, callback: Callable):
         """註冊信號回調"""
         self._callbacks['signal'].append(callback)
@@ -494,7 +610,9 @@ class DataEngine:
             'symbols': self.config.symbols,
             'intervals': self.config.intervals,
             'cached_symbols': list(self._kline_cache.keys()),
-            'latest_prices': self._latest_prices
+            'latest_prices': self._latest_prices,
+            'private_stream_connected': self.private_ws is not None,
+            'private_stream_enabled': bool(binance_futures_client.api_key and binance_futures_client.api_secret)
         }
 
 
