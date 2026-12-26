@@ -387,6 +387,21 @@ class BinanceConnection:
             "Submit orders through futures_order_executor so all risk gates apply."
         )
 
+class BinanceBackupConnection(BinanceConnection):
+    """Legacy backup adapter kept for compatibility; direct orders remain blocked."""
+
+    async def connect(self):
+        await binance_futures_client.get_ticker_price("BTCUSDT")
+        self.status = ConnectionStatus.CONNECTED
+        logger.info("Connected to Binance Futures (backup health check only)")
+
+    async def execute(self, order: Dict) -> Dict:
+        raise RuntimeError(
+            "Backup direct order execution is disabled. "
+            "Submit orders through futures_order_executor so all risk gates apply."
+        )
+
+
 class FaultTolerantTradingEngine:
     """容错交易引擎 - 連接資料庫版本"""
 
