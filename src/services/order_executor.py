@@ -265,15 +265,13 @@ class SmartOrderExecutor:
     async def execute_order(
         self,
         order: Order,
-        strategy: str = "adaptive",
-        skip_risk_check: bool = False
+        strategy: str = "adaptive"
     ) -> List[ExecutionResult]:
         """执行订单（智能策略）
 
         Args:
             order: 訂單物件
             strategy: 執行策略 (adaptive/twap/vwap/immediate)
-            skip_risk_check: 是否跳過風險檢查（用於平倉訂單）
         """
         try:
             from src.config import settings
@@ -312,22 +310,21 @@ class SmartOrderExecutor:
                     error_message=f"Order value ${order_value:.2f} below minimum ${min_order_value}"
                 )]
 
-            # 1. 风险验证（可以跳過，用於從 API 已驗證過的訂單）
-            if not skip_risk_check:
-                validation = await risk_management_system.validate_order(order)
+            # Every order must pass risk validation, including reduce/close orders.
+            validation = await risk_management_system.validate_order(order)
 
-                if not validation.is_valid:
-                    logger.warning(f"Order rejected by risk system: {validation.reason}")
-                    return [ExecutionResult(
-                        success=False,
-                        order_id=None,
-                        executed_price=None,
-                        executed_quantity=Decimal('0'),
-                        total_cost=Decimal('0'),
-                        commission=Decimal('0'),
-                        timestamp=datetime.utcnow(),
-                        error_message=validation.reason
-                    )]
+            if not validation.is_valid:
+                logger.warning(f"Order rejected by risk system: {validation.reason}")
+                return [ExecutionResult(
+                    success=False,
+                    order_id=None,
+                    executed_price=None,
+                    executed_quantity=Decimal('0'),
+                    total_cost=Decimal('0'),
+                    commission=Decimal('0'),
+                    timestamp=datetime.utcnow(),
+                    error_message=validation.reason
+                )]
 
             # 2. 分析订单簿
             depth = await self.order_book_analyzer.analyze_depth(
