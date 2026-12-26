@@ -1,8 +1,12 @@
 """Futures market sockets must be cleared after disconnect."""
 
+import importlib
+
 import pytest
 
 from src.engines.data_engine import ConnectionState, DataEngine
+
+data_engine_module = importlib.import_module('src.engines.data_engine')
 
 
 class _ClosedSocket:
@@ -23,7 +27,8 @@ class _ClosedSocket:
 async def test_market_socket_reference_cleared_after_normal_close(monkeypatch):
     engine = DataEngine()
     monkeypatch.setattr(
-        "src.engines.data_engine.websockets.connect",
+        data_engine_module.websockets,
+        "connect",
         lambda *args, **kwargs: _ClosedSocket(),
     )
 
