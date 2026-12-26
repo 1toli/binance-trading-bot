@@ -36,6 +36,14 @@ jobs:
       - name: Run test suite
         run: pytest
 
+      - name: Run USD-M Futures safety regression tests
+        run: >-
+          pytest -q
+          tests/unit/test_futures_private_stream.py
+          tests/unit/test_futures_order_executor.py
+          tests/unit/test_futures_websocket_config.py
+          tests/unit/test_futures_client_safety.py
+
   secret-scan:
     name: Secret scan guard
     runs-on: ubuntu-latest
