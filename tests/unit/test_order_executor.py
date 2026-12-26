@@ -359,7 +359,7 @@ class TestSmartOrderExecutor:
         executor.execute_order = AsyncMock(side_effect=lambda order: [self._fill(order)])
         # A 0.4 liquidity score selects the five-chunk branch; the fixture's
         # raw book score is intentionally not used to define this unit test.
-        with patch("src.services.futures_order_executor.futures_order_executor", executor), \\
+        with patch("src.services.futures_order_executor.futures_order_executor", executor), \
              patch.object(
                  order_executor.order_book_analyzer, "analyze_depth",
                  AsyncMock(return_value={"liquidity_score": 0.4}),
