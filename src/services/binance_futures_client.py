@@ -180,6 +180,26 @@ class BinanceFuturesClient:
             raise ValueError("order_id or orig_client_order_id is required")
         return await self._request("GET", "/fapi/v1/order", params, signed=True)
 
+    # User data stream lifecycle (API-key header; these endpoints are not HMAC signed).
+    async def create_listen_key(self) -> str:
+        if not self.api_key:
+            raise RuntimeError("Binance Futures API key is not configured")
+        result = await self._request("POST", "/fapi/v1/listenKey")
+        listen_key = result.get("listenKey") if isinstance(result, dict) else None
+        if not listen_key:
+            raise BinanceFuturesAPIError(f"Invalid listenKey response: {result}")
+        return str(listen_key)
+
+    async def keepalive_listen_key(self, listen_key: str) -> Dict[str, Any]:
+        if not listen_key:
+            raise ValueError("listen_key is required")
+        return await self._request("PUT", "/fapi/v1/listenKey", {"listenKey": listen_key})
+
+    async def close_listen_key(self, listen_key: str) -> Dict[str, Any]:
+        if not listen_key:
+            raise ValueError("listen_key is required")
+        return await self._request("DELETE", "/fapi/v1/listenKey", {"listenKey": listen_key})
+
     # Demo order execution only. Live execution is intentionally blocked here.
     async def create_order(
         self,
