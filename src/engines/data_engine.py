@@ -79,6 +79,11 @@ class DataEngine:
         self.depth_ws = None
         self.private_ws = None
         self.listen_key: Optional[str] = None
+        self._latest_account_snapshot: Optional[dict] = None
+        self._latest_open_orders: List[dict] = []
+        self._latest_account_event: Optional[dict] = None
+        self._latest_order_event: Optional[dict] = None
+        self._private_last_event_at: Optional[str] = None
         self.ws_url = settings.BINANCE_FUTURES_WS_URL
         self.depth_ws_url = self.ws_url.replace("/market", "/public")
         self._connection_tasks = []
@@ -239,9 +244,12 @@ class DataEngine:
         """REST snapshot after reconnect; websocket events cover subsequent changes."""
         try:
             account = await binance_futures_client.get_account_info()
+            self._latest_account_snapshot = account
             await self._emit_callback("account", {"event": "REST_RECONCILIATION", "account": account})
             orders = await binance_futures_client.get_open_orders()
+            self._latest_open_orders = orders
             await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
+            self._private_last_event_at = datetime.utcnow().isoformat()
         except Exception as exc:
             logger.warning(f"Futures private REST reconciliation failed: {exc}")
 
@@ -255,10 +263,16 @@ class DataEngine:
                 return False
             event_type = payload.get("e")
             if event_type == "ORDER_TRADE_UPDATE":
+                self._latest_order_event = payload
+                self._private_last_event_at = datetime.utcnow().isoformat()
                 await self._emit_callback("order", payload)
             elif event_type == "ACCOUNT_UPDATE":
+                self._latest_account_event = payload
+                self._private_last_event_at = datetime.utcnow().isoformat()
                 await self._emit_callback("account", payload)
             elif event_type == "MARGIN_CALL":
+                self._latest_account_event = payload
+                self._private_last_event_at = datetime.utcnow().isoformat()
                 await self._emit_callback("account", payload)
             elif event_type == "listenKeyExpired":
                 logger.warning("Futures listenKey expired; creating a new stream")
@@ -601,6 +615,18 @@ class DataEngine:
         return await feature_store.get_latest_signal(symbol)
 
     # ==================== 狀態信息 ====================
+
+    def get_private_status(self) -> Dict[str, Any]:
+        """Return cached private account state for authenticated API consumers only."""
+        return {
+            "enabled": bool(binance_futures_client.api_key and binance_futures_client.api_secret),
+            "connected": self.private_ws is not None,
+            "last_event_at": self._private_last_event_at,
+            "account": self._latest_account_snapshot,
+            "latest_account_event": self._latest_account_event,
+            "latest_order_event": self._latest_order_event,
+            "open_orders": self._latest_open_orders,
+        }
 
     def get_status(self) -> Dict[str, Any]:
         """獲取引擎狀態"""
