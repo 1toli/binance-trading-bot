@@ -976,6 +976,8 @@ async def update_trading_settings(
             max_position_size=all_settings["max_position_size"],
             max_daily_loss=all_settings["max_daily_loss"]
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Update trading settings failed: {e}")
         raise HTTPException(
