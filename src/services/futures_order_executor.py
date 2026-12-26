@@ -39,6 +39,12 @@ class FuturesOrderExecutor:
             )
             if not item:
                 raise ValueError(f"Unknown USDⓈ-M Futures symbol: {symbol}")
+            if (
+                item.get("contractType") != "PERPETUAL"
+                or item.get("quoteAsset") != "USDT"
+                or item.get("marginAsset") != "USDT"
+            ):
+                raise ValueError(f"{symbol} is not a USDT-margined perpetual contract")
             self._symbol_filters[symbol] = {
                 f.get("filterType"): f for f in item.get("filters", [])
             }
@@ -51,6 +57,12 @@ class FuturesOrderExecutor:
                 return self._failure("DRY_RUN is enabled; exchange order submission is blocked.")
             if not settings.BINANCE_TESTNET:
                 return self._failure("Live Futures execution is disabled; only Futures Demo is allowed.")
+
+            mode = await binance_futures_client.get_position_mode()
+            if mode.get("dualSidePosition"):
+                return self._failure(
+                    "Hedge Mode is not supported yet; switch the Futures account to One-way Mode."
+                )
 
             validation = await risk_management_system.validate_order(order)
             if not validation.is_valid:
