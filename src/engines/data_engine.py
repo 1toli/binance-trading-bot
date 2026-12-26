@@ -148,6 +148,8 @@ class DataEngine:
         """停止數據引擎"""
         self._running = False
         self.state = ConnectionState.DISCONNECTED
+        for route in self.route_states:
+            self.route_states[route] = ConnectionState.DISCONNECTED
 
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
