@@ -142,7 +142,7 @@ class Settings(BaseSettings):
     # ==================== 交易配置 ====================
     TRADING_ENABLED: bool = True  # 是否啟用交易功能
     DRY_RUN: bool = True  # 安全預設：True=只記錄不下單；要真實下單須顯式設定 DRY_RUN=false
-    AUTO_START_TRADING: bool = True  # 啟動時自動開始交易循環
+    AUTO_START_TRADING: bool = False  # 安全預設：服務啟動不自動啟動交易引擎
     TRADING_PAIRS: List[str] = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "DOGEUSDT"]
     DEFAULT_TRADING_PAIR: str = "BTCUSDT"
 
