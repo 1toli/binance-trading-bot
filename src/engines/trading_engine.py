@@ -176,6 +176,13 @@ class TradingEngine:
             logger.warning("TradingEngine already running")
             return
 
+        # Live Futures execution remains disabled until a separate authorization
+        # gate, live-specific risk controls, and emergency-close path are audited.
+        if not self.config.paper_trading and not settings.BINANCE_TESTNET:
+            raise RuntimeError(
+                "Live Futures engine startup is blocked. Use paper mode or Futures Demo."
+            )
+
         # 檢查全局交易開關（使用運行時設定）
         if not runtime_settings.trading_enabled:
             logger.warning("Trading is disabled (trading_enabled=False). Engine will start in monitoring mode only.")
