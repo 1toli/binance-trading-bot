@@ -68,6 +68,41 @@ async def test_new_order_stream_event_adds_open_order():
 
 
 @pytest.mark.asyncio
+async def test_account_update_merges_incremental_balances_and_positions():
+    engine = DataEngine()
+    engine._latest_account_snapshot = {
+        "assets": [{"asset": "USDT", "walletBalance": "100"}],
+        "positions": [{
+            "symbol": "BTCUSDT",
+            "positionSide": "BOTH",
+            "positionAmt": "0",
+            "entryPrice": "0",
+        }],
+    }
+
+    await engine._handle_private_message(json.dumps({
+        "e": "ACCOUNT_UPDATE",
+        "E": 1700000000000,
+        "a": {
+            "B": [{"a": "USDT", "wb": "125.5", "cw": "120"}],
+            "P": [{
+                "s": "BTCUSDT",
+                "pa": "0.002",
+                "ep": "50000",
+                "up": "3.2",
+                "ps": "BOTH",
+            }],
+        },
+    }))
+
+    assert engine._latest_account_snapshot["assets"][0]["walletBalance"] == "125.5"
+    position = engine._latest_account_snapshot["positions"][0]
+    assert position["positionAmt"] == "0.002"
+    assert position["entryPrice"] == "50000"
+    assert position["unrealizedProfit"] == "3.2"
+
+
+@pytest.mark.asyncio
 async def test_listen_key_expired_requests_reconnect():
     engine = DataEngine()
 
