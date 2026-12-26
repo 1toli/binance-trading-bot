@@ -13,7 +13,7 @@ These tests exercise the REAL current API of ``src.services.fault_tolerance``:
   once ``max_consecutive_failures`` (default 3) is reached; any success resets
   the counter.
 
-External I/O (the shared ``binance_client`` singleton, the cache and the
+External I/O (the shared ``binance_futures_client`` singleton, the cache and the
 database) is mocked so no real network/DB calls happen.
 """
 
@@ -33,14 +33,14 @@ from src.services.fault_tolerance import (
     FaultTolerantTradingEngine,
 )
 
-# The connections look ``binance_client`` up in the fault_tolerance module
+# The connections look ``binance_futures_client`` up in the fault_tolerance module
 # globals at call time, so this is the patch target that neutralises I/O.
-BINANCE_PATH = "src.services.fault_tolerance.binance_client"
+BINANCE_PATH = "src.services.fault_tolerance.binance_futures_client"
 
 
 def _fake_binance(**overrides):
-    """Build a fully-async stand-in for the global ``binance_client``."""
-    bc = MagicMock(name="binance_client")
+    """Build a fully-async stand-in for the global ``binance_futures_client``."""
+    bc = MagicMock(name="binance_futures_client")
     bc.get_ticker_price = AsyncMock(
         return_value={"symbol": "BTCUSDT", "price": "42000.00"}
     )
@@ -54,8 +54,8 @@ def _fake_binance(**overrides):
     )
     bc.get_open_orders = AsyncMock(return_value=[])
     bc.cancel_order = AsyncMock(return_value={"orderId": 1, "status": "CANCELED"})
-    bc.get_balances = AsyncMock(
-        return_value=[{"asset": "USDT", "free": "100000", "locked": "0", "total": "100000"}]
+    bc.get_balance = AsyncMock(
+        return_value=[{"asset": "USDT", "balance": "100000", "availableBalance": "100000"}]
     )
     for key, value in overrides.items():
         setattr(bc, key, value)
@@ -200,26 +200,13 @@ class TestBinanceConnection:
 
         assert connection.status == ConnectionStatus.FAILED
 
-    async def test_execute_order(self):
-        """Executing while connected delegates to ``binance_client.create_order``."""
-        fake = _fake_binance()
-        with patch(BINANCE_PATH, fake):
-            connection = BinanceConnection()
-            await connection.connect()
-
-            order = {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.5}
-            result = await connection.execute(order)
-
-        # Returns whatever the exchange client returned, unchanged.
-        assert result["status"] == "FILLED"
-        assert result["orderId"] == 999
-        fake.create_order.assert_awaited_once_with(
-            symbol="BTCUSDT",
-            side="BUY",
-            order_type="MARKET",
-            quantity=Decimal("0.5"),
-            price=None,
-        )
+    async def test_direct_execution_is_blocked(self):
+        """Direct failover execution is blocked; FuturesOrderExecutor is mandatory."""
+        connection = BinanceConnection()
+        connection.status = ConnectionStatus.CONNECTED
+        order = {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.5}
+        with pytest.raises(RuntimeError, match="futures_order_executor"):
+            await connection.execute(order)
 
     async def test_execute_without_connection(self):
         """Executing while not connected raises ``ConnectionError``."""
@@ -253,23 +240,13 @@ class TestBinanceBackupConnection:
 
         assert backup.status == ConnectionStatus.CONNECTED
 
-    async def test_backup_execute(self):
-        """Backup execution delegates to ``binance_client.create_order``."""
-        fake = _fake_binance(
-            create_order=AsyncMock(
-                return_value={"orderId": "backup_1", "status": "NEW"}
-            )
-        )
-        with patch(BINANCE_PATH, fake):
-            backup = BinanceBackupConnection()
-            await backup.connect()
-
-            order = {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.5}
-            result = await backup.execute(order)
-
-        assert result["orderId"] == "backup_1"
-        assert result["status"] == "NEW"
-        fake.create_order.assert_awaited_once()
+    async def test_backup_direct_execution_is_blocked(self):
+        """Backup direct execution is also blocked to prevent risk-gate bypass."""
+        backup = BinanceBackupConnection()
+        await backup.connect()
+        order = {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.5}
+        with pytest.raises(RuntimeError, match="futures_order_executor"):
+            await backup.execute(order)
 
 
 class TestFaultTolerantTradingEngine:
