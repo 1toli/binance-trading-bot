@@ -28,4 +28,4 @@ jobs:
       - name: Compile Python modules
         run: python -m compileall -q src
       - name: Run Futures safety tests
-        run: python -m pytest -q tests/unit/test_futures_private_stream.py tests/unit/test_futures_order_executor.py
+        run: python -m pytest -q tests/unit/test_futures_private_stream.py tests/unit/test_futures_order_executor.py tests/unit/test_futures_websocket_config.py
