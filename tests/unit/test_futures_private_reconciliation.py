@@ -30,7 +30,10 @@ async def test_rest_reconciliation_refreshes_account_and_open_orders(monkeypatch
 
     assert engine._latest_account_snapshot == account
     assert engine._latest_open_orders == orders
-    assert engine.get_private_status()["account"]["availableBalance"] == "87.5"
+    status = engine.get_private_status()
+    assert status["account"]["availableBalance"] == "87.5"
+    assert status["last_reconciled_at"] is not None
+    assert status["last_event_at"] is None
 
 
 @pytest.mark.asyncio
