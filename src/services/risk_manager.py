@@ -34,6 +34,7 @@ class Order:
     price: Optional[Decimal] = None
     order_type: str = "MARKET"
     timestamp: datetime = None
+    reduce_only: bool = False
 
     def __post_init__(self):
         if self.timestamp is None:
@@ -62,6 +63,30 @@ class PositionSizeController(RiskLayer):
     async def validate(self, order: Order) -> ValidationResult:
         """验证仓位大小"""
         try:
+            # Reduce-only orders are not exempt from risk checks: verify that
+            # the live Futures position exists and that this order only reduces it.
+            if order.reduce_only:
+                positions = await binance_futures_client.get_positions(order.symbol)
+                live_position = next(
+                    (p for p in positions if abs(float(p.get("positionAmt") or 0)) > 0),
+                    None,
+                )
+                if not live_position:
+                    return ValidationResult(
+                        is_valid=False,
+                        reason="Reduce-only order rejected: no open Futures position",
+                        risk_score=1.0,
+                    )
+                amount = Decimal(str(live_position.get("positionAmt") or "0"))
+                expected_side = "SELL" if amount > 0 else "BUY"
+                if order.side.upper() != expected_side or order.quantity > abs(amount):
+                    return ValidationResult(
+                        is_valid=False,
+                        reason="Reduce-only order would increase or reverse the Futures position",
+                        risk_score=1.0,
+                    )
+                return ValidationResult(is_valid=True, risk_score=0.0)
+
             # 获取当前投资组合价值
             portfolio_value = await self._get_portfolio_value()
 
