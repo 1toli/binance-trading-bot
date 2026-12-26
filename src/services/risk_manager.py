@@ -7,7 +7,6 @@ from decimal import Decimal
 import numpy as np
 from src.logger import logger
 from src.config import settings
-from src.config import settings
 from src.services.binance_futures_client import binance_futures_client
 from src.services.cache_service import cache_service
 
