@@ -28,6 +28,8 @@ PROTECTED_READ = [
     "/api/v1/orders",
     "/api/v1/orders/open",
     "/api/v1/trading/positions",
+    "/api/v1/data/private-status",
+    "/api/v1/dashboard/summary",
 ]
 
 
