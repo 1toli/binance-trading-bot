@@ -1401,6 +1401,7 @@ async def get_dashboard_summary(user: TokenData = RequireAuth):
                 "enabled": private.get("enabled", False),
                 "connected": private.get("connected", False),
                 "last_event_at": private.get("last_event_at"),
+                "last_reconciled_at": private.get("last_reconciled_at"),
             },
             "account": {
                 "available_balance": usdt_balance.get("availableBalance"),
