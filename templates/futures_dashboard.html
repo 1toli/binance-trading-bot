@@ -85,7 +85,8 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
         (x.symbol||"")+" · "+(x.side||"")+" "+(x.type||"")+" · "+(x.status||"")+" · 數量 "+fmt(x.origQty)+" · 成交 "+fmt(x.executedQty));
       $("connection").textContent="行情："+(d.market?.connected?"已連接":"未連接")+
         "；帳戶資料流："+(p.enabled?(p.connected?"已連接":"未連接"):"未設定 API 憑證")+
-        "；最近事件："+(p.last_event_at||"尚無");
+        "；最近事件："+(p.last_event_at||"尚無")+
+        "；最近 REST 同步："+(p.last_reconciled_at||"尚無");
       $("status").textContent="已連接 · 每 5 秒更新";
       $("status").className="status ok";
       $("updated").textContent="更新時間："+(d.server_time||new Date().toISOString());
