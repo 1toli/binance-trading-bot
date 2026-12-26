@@ -213,7 +213,7 @@ class TestBinanceConnection:
         connection = BinanceConnection()
         order = {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.5}
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(RuntimeError, match="futures_order_executor"):
             await connection.execute(order)
 
     async def test_disconnect(self):
@@ -235,18 +235,23 @@ class TestBinanceBackupConnection:
     async def test_backup_connect(self):
         """Backup connect marks the connection CONNECTED."""
         backup = BinanceBackupConnection()
-
-        await backup.connect()
+        fake = _fake_binance()
+        with patch(BINANCE_PATH, fake):
+            await backup.connect()
 
         assert backup.status == ConnectionStatus.CONNECTED
+        fake.get_ticker_price.assert_awaited_once_with("BTCUSDT")
 
     async def test_backup_direct_execution_is_blocked(self):
         """Backup direct execution is also blocked to prevent risk-gate bypass."""
         backup = BinanceBackupConnection()
-        await backup.connect()
-        order = {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.5}
-        with pytest.raises(RuntimeError, match="futures_order_executor"):
-            await backup.execute(order)
+        fake = _fake_binance()
+        with patch(BINANCE_PATH, fake):
+            await backup.connect()
+            order = {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.5}
+            with pytest.raises(RuntimeError, match="futures_order_executor"):
+                await backup.execute(order)
+        fake.create_order.assert_not_awaited()
 
 
 class TestFaultTolerantTradingEngine:
