@@ -18,11 +18,11 @@ from src.services.cache_service import cache_service
 from src.services.monitoring import metrics_collector
 from src.services.runtime_settings import runtime_settings
 from src.services.risk_manager import Order, risk_management_system
-from src.services.order_executor import smart_order_executor
+from src.services.futures_order_executor import futures_order_executor
 from src.services.audit_logger import audit_logger
 from src.api import history_routes, market_data_routes
 from src.services.fault_tolerance import fault_tolerant_engine
-from src.services.binance_client import binance_client
+from src.services.binance_futures_client import binance_futures_client
 from src.api.websocket_manager import ws_manager, MessageType, WSMessage
 from src.services.market_publisher import market_publisher
 from src.api.arena_routes import router as arena_router
@@ -55,6 +55,7 @@ class OrderRequest(BaseModel):
     price: Optional[Decimal] = Field(None, example="42000")
     order_type: str = Field("MARKET", example="MARKET")
     strategy: str = Field("adaptive", example="adaptive")
+    reduce_only: bool = Field(False, description="仅允许减少现有 USDⓈ-M Futures 仓位")
 
 
 class OrderResponse(BaseModel):
@@ -491,94 +492,61 @@ async def metrics():
 
 @app.get("/api/v1/portfolio/summary")
 async def get_portfolio_summary(user: TokenData = RequireAuth):
-    """獲取投資組合摘要（需認證；含帳戶餘額）"""
+    """獲取 USDⓈ-M Futures 帳戶摘要（需認證）。"""
     try:
-        # 獲取帳戶餘額
-        balances = await binance_client.get_balances()
-        
-        # 計算總價值（嘗試獲取 USDT 價值）
-        total_usdt_value = Decimal('0')
+        account = await binance_futures_client.get_account_info()
+        balances = await binance_futures_client.get_balance()
         portfolio_items = []
-        
         for balance in balances:
-            asset = balance["asset"]
-            total = Decimal(balance["total"])
-            free = Decimal(balance["free"])
-            locked = Decimal(balance["locked"])
-
-            # 獲取價格
-            usdt_value = Decimal('0')
-            price = Decimal('0')
-
-            # 處理活期理財代幣 (LD 開頭的是 Flexible Savings)
-            display_asset = asset
-            base_asset = asset
-            asset_type = "spot"
-
-            if asset.startswith("LD"):
-                # LDUSDT -> USDT, LDBTC -> BTC, LDRVN -> RVN
-                base_asset = asset[2:]  # 移除 "LD" 前綴
-                asset_type = "flexible_savings"
-
-            # 計算 USDT 價值
-            if base_asset == "USDT":
-                usdt_value = total
-                price = Decimal('1')
-            else:
-                # 嘗試獲取價格
+            asset = str(balance.get("asset", ""))
+            total = Decimal(str(balance.get("balance") or "0"))
+            free = Decimal(str(balance.get("availableBalance") or "0"))
+            locked = max(total - free, Decimal("0"))
+            price = Decimal("1") if asset == "USDT" else Decimal("0")
+            if asset != "USDT" and total > 0:
                 try:
-                    ticker = await binance_client.get_ticker_price(f"{base_asset}USDT")
-                    if isinstance(ticker, dict) and "price" in ticker:
-                        price = Decimal(ticker["price"])
-                        usdt_value = total * price
-                except:
-                    # 如果無法獲取價格，嘗試其他交易對
-                    try:
-                        # 嘗試 BTC 計價
-                        ticker = await binance_client.get_ticker_price(f"{base_asset}BTC")
-                        if isinstance(ticker, dict) and "price" in ticker:
-                            btc_price = Decimal(ticker["price"])
-                            btc_usdt = await binance_client.get_ticker_price("BTCUSDT")
-                            if isinstance(btc_usdt, dict) and "price" in btc_usdt:
-                                price = btc_price * Decimal(btc_usdt["price"])
-                                usdt_value = total * price
-                    except:
-                        pass
-
-            total_usdt_value += usdt_value
-
+                    ticker = await binance_futures_client.get_ticker_price(f"{asset}USDT")
+                    if isinstance(ticker, dict) and ticker.get("price"):
+                        price = Decimal(str(ticker["price"]))
+                except Exception:
+                    pass
             portfolio_items.append({
-                "asset": display_asset,
-                "base_asset": base_asset,
-                "asset_type": asset_type,
+                "asset": asset,
+                "base_asset": asset,
+                "asset_type": "usdm_futures_margin",
                 "free": str(free),
                 "locked": str(locked),
                 "total": str(total),
                 "price_usdt": str(price),
-                "value_usdt": str(usdt_value)
+                "value_usdt": str(total * price),
             })
-        
+
+        total_value = Decimal(str(
+            account.get("totalMarginBalance")
+            or account.get("totalWalletBalance")
+            or "0"
+        ))
         return {
             "success": True,
-            "total_value_usdt": str(total_usdt_value),
+            "total_value_usdt": str(total_value),
+            "available_balance_usdt": str(account.get("availableBalance") or "0"),
+            "unrealized_pnl_usdt": str(account.get("totalUnrealizedProfit") or "0"),
             "assets": portfolio_items,
-            "asset_count": len(portfolio_items)
+            "asset_count": len(portfolio_items),
         }
-        
     except Exception as e:
-        logger.error(f"Failed to get portfolio: {e}")
+        logger.error(f"Failed to get Futures portfolio: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get portfolio: {str(e)}"
+            detail=f"Failed to get Futures portfolio: {str(e)}"
         )
-
 
 @app.get("/api/v1/orders")
 async def get_orders(symbol: str = "BTCUSDT", limit: int = 20, user: TokenData = RequireAuth):
     """獲取訂單列表（需認證）"""
     try:
         # 獲取歷史訂單
-        orders = await binance_client.get_all_orders(symbol=symbol, limit=limit)
+        orders = await binance_futures_client.get_all_orders(symbol=symbol, limit=limit)
         
         # 格式化訂單數據
         formatted_orders = []
@@ -615,7 +583,7 @@ async def get_orders(symbol: str = "BTCUSDT", limit: int = 20, user: TokenData =
 async def get_open_orders(symbol: str = None, user: TokenData = RequireAuth):
     """獲取當前掛單（需認證）"""
     try:
-        orders = await binance_client.get_open_orders(symbol=symbol)
+        orders = await binance_futures_client.get_open_orders(symbol=symbol)
         
         return {
             "success": True,
@@ -635,7 +603,7 @@ async def get_open_orders(symbol: str = None, user: TokenData = RequireAuth):
 async def get_market_price(symbol: str = None):
     """獲取市場價格"""
     try:
-        price = await binance_client.get_ticker_price(symbol=symbol)
+        price = await binance_futures_client.get_ticker_price(symbol=symbol)
         
         return {
             "success": True,
@@ -654,7 +622,7 @@ async def get_market_price(symbol: str = None):
 async def get_ticker_24h(symbol: str = None):
     """獲取 24 小時行情"""
     try:
-        ticker = await binance_client.get_ticker_24h(symbol=symbol)
+        ticker = await binance_futures_client.get_ticker_24h(symbol=symbol)
         
         return {
             "success": True,
@@ -695,24 +663,12 @@ async def create_order(
             side=order_request.side,
             quantity=order_request.quantity,
             price=order_request.price,
-            order_type=order_request.order_type
+            order_type=order_request.order_type,
+            reduce_only=order_request.reduce_only
         )
 
-        # 2. 风险验证（SELL 訂單 = 平倉，繞過風險檢查）
-        is_close_position = order_request.side.upper() == "SELL"
-
-        if is_close_position:
-            # 平倉操作不需要風險驗證
-            logger.info(f"Close position order - bypassing risk check for {order_request.symbol}")
-            validation = type('ValidationResult', (), {
-                'is_valid': True,
-                'reason': None,
-                'risk_score': 0.0,
-                'warnings': []
-            })()
-        else:
-            # 開倉需要風險驗證
-            validation = await risk_management_system.validate_order(order)
+        # BUY/SELL 都必須經過同一風控系統；只有明確 reduce_only=True 才能走減倉校驗。
+        validation = await risk_management_system.validate_order(order)
 
         if not validation.is_valid:
             # 记录风险拒绝
@@ -747,12 +703,8 @@ async def create_order(
                 executed_results=None
             )
 
-        # 3. 智能执行订单（SELL 訂單已在上面驗證過，跳過重複風險檢查）
-        execution_results = await smart_order_executor.execute_order(
-            order,
-            strategy=order_request.strategy,
-            skip_risk_check=is_close_position  # SELL 訂單跳過風險檢查
-        )
+        # 3. 通过 USDⓈ-M Futures 执行器提交订单；执行器会再次强制校验风险。
+        execution_results = await futures_order_executor.execute_order(order)
 
         # 4. 记录审计日志和指标
         successful_results = []
@@ -848,7 +800,8 @@ async def validate_order(order_request: OrderRequest):
             side=order_request.side,
             quantity=order_request.quantity,
             price=order_request.price,
-            order_type=order_request.order_type
+            order_type=order_request.order_type,
+            reduce_only=order_request.reduce_only
         )
 
         validation = await risk_management_system.validate_order(order)
