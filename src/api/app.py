@@ -942,6 +942,21 @@ async def update_trading_settings(
             )
             logger.info(f"trading_enabled updated to {request.trading_enabled} via API")
 
+        # Demo execution may only be enabled explicitly while the engine is stopped.
+        # Live Futures remains blocked regardless of this setting.
+        if request.dry_run is False:
+            if not runtime_settings.get_all_settings()["testnet"]:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Live Futures execution is disabled; only Futures Demo can leave dry-run mode."
+                )
+            from src.engines import trading_engine
+            if trading_engine._running:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Stop the trading engine before switching from dry-run to Futures Demo."
+                )
+
         # 更新 dry_run
         if request.dry_run is not None:
             await runtime_settings.set_dry_run(
