@@ -769,15 +769,18 @@ class TradingEngine:
                     result = await self._paper_trade(order)
                     order_success = result.get('success', False)
                     order_id = result.get('order_id', 'paper')
+                    executed_quantity = Decimal(str(result.get('executed_quantity', quantity)))
+                    executed_price = Decimal(str(result.get('executed_price', current_price)))
                 else:
-                    # 真實交易
+                    # USDⓈ-M Futures Demo execution
                     results = await futures_order_executor.execute_order(order)
-                    # execute_order 回傳 List[ExecutionResult]
                     result = results[0] if results else None
                     order_success = result.success if result else False
                     order_id = result.order_id if result else None
+                    executed_quantity = result.executed_quantity if result else Decimal("0")
+                    executed_price = result.executed_price if result and result.executed_price else Decimal(str(current_price))
 
-                if order_success:
+                if order_success and executed_quantity > 0:
                     # 🆕 記錄訂單時間（冪等性）
                     self._recent_orders[symbol] = datetime.utcnow()
 
@@ -785,25 +788,25 @@ class TradingEngine:
                     self._positions[symbol] = Position(
                         symbol=symbol,
                         side=side,
-                        quantity=quantity,
-                        entry_price=Decimal(str(current_price)),
-                        current_price=Decimal(str(current_price)),
+                        quantity=executed_quantity,
+                        entry_price=executed_price,
+                        current_price=executed_price,
                         unrealized_pnl=Decimal("0"),
                         entry_time=datetime.utcnow(),
-                        stop_loss=Decimal(str(current_price * (0.98 if side == "LONG" else 1.02))),
-                        take_profit=Decimal(str(current_price * (1.04 if side == "LONG" else 0.96)))
+                        stop_loss=executed_price * Decimal("0.98" if side == "LONG" else "1.02"),
+                        take_profit=executed_price * Decimal("1.04" if side == "LONG" else "0.96")
                     )
 
                     async with self._state_lock:
                         self._daily_trades += 1
                     self._last_trade_time[symbol] = datetime.utcnow()
 
-                    logger.info(f"Opened {side} position for {symbol}: {quantity} @ {current_price}")
+                    logger.info(f"Opened {side} position for {symbol}: {executed_quantity} @ {executed_price}")
 
                     # 記錄審計
                     await audit_logger.log_order_created(
                         order_id=order_id or 'paper',
-                        order_data={'symbol': symbol, 'side': side, 'quantity': str(quantity)},
+                        order_data={'symbol': symbol, 'side': side, 'quantity': str(executed_quantity)},
                         risk_score=validation.risk_score
                     )
 
@@ -815,17 +818,17 @@ class TradingEngine:
                             event_type=MessageType.ORDER_FILLED,
                             symbol=symbol,
                             side="BUY" if side == "LONG" else "SELL",
-                            quantity=float(quantity),
-                            price=float(current_price),
+                            quantity=float(executed_quantity),
+                            price=float(executed_price),
                             order_id=order_id or 'paper',
                             status="FILLED"
                         )
                         await ws.broadcast_position_update(
                             symbol=symbol,
                             side=side.lower(),
-                            size=float(quantity),
-                            entry_price=float(current_price),
-                            current_price=float(current_price),
+                            size=float(executed_quantity),
+                            entry_price=float(executed_price),
+                            current_price=float(executed_price),
                             unrealized_pnl=0.0,
                             pnl_percent=0.0
                         )
@@ -836,8 +839,8 @@ class TradingEngine:
                         await telegram.notify_order_placed(
                             symbol=symbol,
                             side="BUY" if side == "LONG" else "SELL",
-                            quantity=float(quantity),
-                            price=float(current_price),
+                            quantity=float(executed_quantity),
+                            price=float(executed_price),
                             order_id=order_id or 'paper'
                         )
 
