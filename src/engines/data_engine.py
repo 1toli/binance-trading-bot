@@ -86,7 +86,7 @@ class DataEngine:
         self._latest_order_event: Optional[dict] = None
         self._private_last_event_at: Optional[str] = None
         self.ws_url = settings.BINANCE_FUTURES_WS_URL
-        self.depth_ws_url = self.ws_url.replace("/market", "/public")
+        self.depth_ws_url = (self.ws_url if settings.BINANCE_TESTNET else self.ws_url.replace("/market", "/public"))
         self._connection_tasks = []
         self._latest_depth: Dict[str, dict] = {}
 
@@ -195,7 +195,8 @@ class DataEngine:
                 self.listen_key = await binance_futures_client.create_listen_key()
                 base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
                 if settings.BINANCE_TESTNET:
-                    url = f"{base}/{self.listen_key}"
+                    # USD-M Futures Testnet uses root + /ws/<listenKey>.
+                    url = f"{base.rstrip('/')}/ws/{self.listen_key}"
                 else:
                     url = f"{base}?listenKey={self.listen_key}&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE"
                 logger.info("Connecting to Binance USD-M Futures private user stream")
