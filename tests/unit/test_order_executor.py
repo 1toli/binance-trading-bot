@@ -67,7 +67,7 @@ def _isolate_network(monkeypatch):
     """Make every test in this module fully offline and fast."""
     OrderBookAnalyzer._depth_cache.clear()
 
-    fake_client = MagicMock(name="binance_client")
+    fake_client = MagicMock(name="binance_futures_client")
     fake_client.get_order_book = AsyncMock(return_value=_fake_order_book())
     fake_client.get_klines = AsyncMock(return_value=_fake_klines())
     monkeypatch.setattr(oe, "binance_futures_client", fake_client)
@@ -135,12 +135,12 @@ class TestOrderBookAnalyzer:
         # same object, no extra network round-trip.
         depth2 = await analyzer.analyze_depth("BTCUSDT", "BUY")
         assert depth2 is depth
-        oe.binance_client.get_order_book.assert_awaited_once()
+        oe.binance_futures_client.get_order_book.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_analyze_depth_fallback_on_empty_book(self):
         """An empty/None order book yields the neutral fallback depth."""
-        oe.binance_client.get_order_book = AsyncMock(return_value=None)
+        oe.binance_futures_client.get_order_book = AsyncMock(return_value=None)
         analyzer = OrderBookAnalyzer()
 
         depth = await analyzer.analyze_depth("ETHUSDT", "SELL")
