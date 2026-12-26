@@ -75,7 +75,7 @@ class DataEngine:
 
         # WebSocket
         self.ws = None
-        self.ws_url = settings.BINANCE_WS_URL
+        self.ws_url = settings.BINANCE_FUTURES_WS_URL
 
         # 數據緩存（內存）
         self._kline_cache: Dict[str, pd.DataFrame] = {}  # symbol:interval -> DataFrame
