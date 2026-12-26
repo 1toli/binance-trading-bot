@@ -109,6 +109,7 @@ class RuntimeSettings:
         """
         async with self._lock:
             if self._dry_run == value:
+                settings.DRY_RUN = value
                 logger.debug(f"dry_run already set to {value}, no change needed")
                 return True
 
