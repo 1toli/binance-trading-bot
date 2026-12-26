@@ -128,6 +128,12 @@ class BinanceFuturesClient:
             "GET", "/fapi/v2/positionRisk", params=params, signed=True
         )
 
+    async def get_position_mode(self) -> Dict[str, Any]:
+        """Return whether the account is in Hedge Mode (dualSidePosition)."""
+        return await self._request(
+            "GET", "/fapi/v1/positionSide/dual", signed=True
+        )
+
     async def get_open_orders(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
         params = {"symbol": symbol.upper()} if symbol else {}
         return await self._request(
