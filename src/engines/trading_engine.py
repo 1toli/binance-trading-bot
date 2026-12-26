@@ -689,6 +689,9 @@ class TradingEngine:
         signal: Dict[str, Any]
     ):
         """開倉（線程安全）"""
+        if not self.config.paper_trading:
+            logger.error("Live order blocked: USDⓈ-M Futures execution adapter is not yet integrated.")
+            return
         async with self._position_lock:
             try:
                 # 🆕 冪等性檢查：防止短時間內重複下單
@@ -839,6 +842,9 @@ class TradingEngine:
 
     async def _close_position(self, symbol: str, reason: str):
         """平倉（線程安全）"""
+        if not self.config.paper_trading:
+            logger.error("Live close blocked: USDⓈ-M Futures execution adapter is not yet integrated.")
+            return
         async with self._position_lock:
             position = self._positions.get(symbol)
             if position is None:
