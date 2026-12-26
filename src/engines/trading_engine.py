@@ -16,7 +16,7 @@ import threading
 from src.config import settings
 from src.logger import logger
 from src.services.runtime_settings import runtime_settings
-from src.services.binance_client import binance_client
+from src.services.binance_futures_client import binance_futures_client
 from src.services.risk_manager import risk_management_system, Order
 from src.services.order_executor import smart_order_executor
 from src.services.fault_tolerance import fault_tolerant_engine
@@ -534,7 +534,7 @@ class TradingEngine:
             if not price:
                 # 嘗試從 Binance 獲取價格
                 try:
-                    ticker = await binance_client.get_ticker_price(symbol)
+                    ticker = await binance_futures_client.get_ticker_price(symbol)
                     price = Decimal(str(ticker.get('price', 0)))
                 except:
                     return
@@ -1070,146 +1070,46 @@ class TradingEngine:
     # ==================== 賬戶信息 ====================
 
     async def _update_account_info(self):
-        """更新賬戶信息"""
+        """更新 USDⓈ-M Futures 賬戶信息"""
         try:
             if self.config.paper_trading:
-                # 模擬賬戶
                 if self._account_balance == 0:
                     self._account_balance = Decimal("10000")
                     self._available_balance = Decimal("10000")
-            else:
-                # 真實賬戶
-                account = await binance_client.get_account_info()
-                if account:
-                    # 找到 USDT 餘額
-                    for balance in account.get('balances', []):
-                        if balance['asset'] == 'USDT':
-                            self._account_balance = Decimal(balance['free']) + Decimal(balance['locked'])
-                            self._available_balance = Decimal(balance['free'])
-                            break
+                return
 
+            account = await binance_futures_client.get_account_info()
+            total = Decimal(str(
+                account.get("totalMarginBalance")
+                or account.get("totalWalletBalance")
+                or "0"
+            ))
+            available = Decimal(str(account.get("availableBalance") or "0"))
+            if total <= 0:
+                raise RuntimeError("Futures account returned a non-positive margin balance")
+            self._account_balance = total
+            self._available_balance = available
         except Exception as e:
-            logger.error(f"Failed to update account info: {e}")
+            logger.error(f"Failed to update Futures account info: {e}")
 
     async def _sync_positions_from_binance(self):
-        """
-        🆕 從 Binance 同步實際持倉
-
-        啟動時檢查 Binance 帳戶餘額，找出「孤兒持倉」
-        （Binance 有幣但 bot 沒追蹤的情況）
-        """
+        """啟動時從 USDⓈ-M Futures 實際持倉同步，避免使用現貨餘額推斷合約倉位。"""
         if self.config.paper_trading:
-            logger.info("Paper trading mode - skipping Binance position sync")
+            logger.info("Paper trading mode - skipping Futures position sync")
             return
-
         try:
-            logger.info("Syncing positions from Binance...")
-
-            # 獲取所有非零餘額
-            balances = await binance_client.get_balances()
-
-            # 我們追蹤的交易對基礎資產
-            tracked_base_assets = set()
-            for symbol in self.config.symbols:
-                # BTCUSDT -> BTC, ETHUSDT -> ETH
-                if symbol.endswith('USDT'):
-                    tracked_base_assets.add(symbol[:-4])
-
-            orphan_positions = []
-            synced_positions = []
-
-            for balance in balances:
-                asset = balance['asset']
-                total = Decimal(balance['total'])
-
-                # 跳過穩定幣和小額餘額
-                if asset in ['USDT', 'BUSD', 'USDC', 'BNB'] and asset not in tracked_base_assets:
-                    continue
-                if total < Decimal('0.0001'):
-                    continue
-
-                # 檢查是否是我們追蹤的資產
-                symbol = f"{asset}USDT"
-
-                if asset in tracked_base_assets:
-                    # 這是我們追蹤的交易對
-                    if symbol not in self._positions:
-                        # Binance 有但 bot 沒追蹤 -> 嘗試同步
-                        try:
-                            # 獲取當前價格
-                            ticker = await binance_client.get_ticker_price(symbol)
-                            current_price = Decimal(ticker.get('price', '0'))
-
-                            if current_price > 0:
-                                # 創建持倉記錄（假設是 LONG）
-                                self._positions[symbol] = Position(
-                                    symbol=symbol,
-                                    side="LONG",  # 假設是做多
-                                    quantity=total,
-                                    entry_price=current_price,  # 不知道真正入場價
-                                    current_price=current_price,
-                                    unrealized_pnl=Decimal("0"),
-                                    entry_time=datetime.utcnow(),
-                                    stop_loss=current_price * Decimal("0.95"),
-                                    take_profit=current_price * Decimal("1.05")
-                                )
-                                synced_positions.append({
-                                    'symbol': symbol,
-                                    'quantity': str(total),
-                                    'price': str(current_price)
-                                })
-                                logger.warning(
-                                    f"⚠️ Synced orphan position: {symbol} = {total} @ {current_price}"
-                                )
-                        except Exception as e:
-                            logger.error(f"Failed to sync position for {symbol}: {e}")
-                else:
-                    # 不在追蹤列表中的資產
-                    orphan_positions.append({
-                        'asset': asset,
-                        'quantity': str(total)
-                    })
-
-            # 報告結果
-            if synced_positions:
-                logger.warning(f"🔄 Synced {len(synced_positions)} orphan positions: {synced_positions}")
-
-                # 發送 Telegram 通知
-                telegram = get_telegram_notifier()
-                if telegram and telegram.enabled:
-                    await telegram.notify_system_event(
-                        event="Orphan Positions Synced",
-                        status="warning",
-                        details=f"Synced {len(synced_positions)} positions from Binance: {synced_positions}"
-                    )
-
-            if orphan_positions:
-                logger.warning(
-                    f"⚠️ Found {len(orphan_positions)} untracked assets (not in trading pairs): {orphan_positions}"
-                )
-                logger.warning(
-                    "Consider selling these manually or adding them to TRADING_PAIRS"
-                )
-
-            if not synced_positions and not orphan_positions:
-                logger.info("✅ No orphan positions found - Binance and bot are in sync")
-
+            result = await self.sync_positions_manual()
+            logger.info(
+                "Futures positions synchronized: "
+                f"added={len(result.get('synced', []))}, "
+                f"removed={len(result.get('removed', []))}, "
+                f"updated={len(result.get('updated', []))}"
+            )
         except Exception as e:
-            logger.error(f"Failed to sync positions from Binance: {e}")
-            # 不阻止引擎啟動
+            logger.error(f"Failed to sync Futures positions: {e}")
 
     async def sync_positions_manual(self) -> Dict[str, Any]:
-        """
-        🆕 手動同步持倉（雙向同步）
-
-        比較 Binance 實際餘額與 bot 追蹤的持倉：
-        1. 添加 Binance 有但 bot 沒追蹤的持倉
-        2. 移除 bot 有但 Binance 已沒有的持倉
-        3. 更新數量不匹配的持倉
-
-        Returns:
-            Dict with synced, removed, updated lists
-        """
+        """將本地追蹤狀態與 Binance USDⓈ-M Futures 實際持倉同步。"""
         if self.config.paper_trading:
             return {
                 "synced": [],
@@ -1218,122 +1118,88 @@ class TradingEngine:
                 "message": "Paper trading mode - no sync needed"
             }
 
-        synced = []
-        removed = []
-        updated = []
+        synced: List[Dict[str, Any]] = []
+        removed: List[Dict[str, Any]] = []
+        updated: List[Dict[str, Any]] = []
 
-        try:
-            logger.info("🔄 Starting manual position sync...")
+        remote_positions = await binance_futures_client.get_positions()
+        remote: Dict[str, Dict[str, Any]] = {}
+        tracked_symbols = set(self.config.symbols)
 
-            # 獲取 Binance 所有非零餘額
-            balances = await binance_client.get_balances()
+        for item in remote_positions:
+            symbol = str(item.get("symbol", "")).upper()
+            amount = Decimal(str(item.get("positionAmt") or "0"))
+            if not symbol or symbol not in tracked_symbols or amount == 0:
+                continue
 
-            # 建立資產餘額映射 {asset: total_quantity}
-            binance_balances = {}
-            for balance in balances:
-                asset = balance['asset']
-                total = Decimal(balance['total'])
-                if total > Decimal('0.00001'):  # 忽略灰塵餘額
-                    binance_balances[asset] = total
+            entry_price = Decimal(str(item.get("entryPrice") or "0"))
+            mark_price = Decimal(str(item.get("markPrice") or "0"))
+            if entry_price <= 0:
+                logger.warning(f"Skipping Futures position with invalid entry price: {symbol}")
+                continue
 
-            # 我們追蹤的交易對基礎資產
-            tracked_base_assets = set()
-            for symbol in self.config.symbols:
-                if symbol.endswith('USDT'):
-                    tracked_base_assets.add(symbol[:-4])
-
-            async with self._position_lock:
-                # 1. 檢查 bot 持倉是否還存在於 Binance
-                positions_to_remove = []
-                for symbol, position in self._positions.items():
-                    base_asset = symbol[:-4] if symbol.endswith('USDT') else symbol
-
-                    binance_qty = binance_balances.get(base_asset, Decimal('0'))
-
-                    if binance_qty < Decimal('0.00001'):
-                        # Binance 沒有這個資產了，標記移除
-                        positions_to_remove.append(symbol)
-                        removed.append({
-                            'symbol': symbol,
-                            'bot_quantity': str(position.quantity),
-                            'reason': 'No balance on Binance'
-                        })
-                        logger.warning(f"⚠️ Position {symbol} no longer exists on Binance, removing...")
-                    elif abs(binance_qty - position.quantity) > Decimal('0.00001'):
-                        # 數量不匹配，更新
-                        old_qty = position.quantity
-                        position.quantity = binance_qty
-                        updated.append({
-                            'symbol': symbol,
-                            'old_quantity': str(old_qty),
-                            'new_quantity': str(binance_qty)
-                        })
-                        logger.warning(f"⚠️ Updated {symbol} quantity: {old_qty} -> {binance_qty}")
-
-                # 移除已經不存在的持倉
-                for symbol in positions_to_remove:
-                    del self._positions[symbol]
-
-                # 2. 檢查 Binance 有但 bot 沒追蹤的資產
-                for asset, qty in binance_balances.items():
-                    if asset in ['USDT', 'BUSD', 'USDC']:
-                        continue  # 跳過穩定幣
-
-                    symbol = f"{asset}USDT"
-
-                    if asset in tracked_base_assets and symbol not in self._positions:
-                        # 這是我們追蹤的交易對，但 bot 沒有記錄
-                        try:
-                            ticker = await binance_client.get_ticker_price(symbol)
-                            current_price = Decimal(ticker.get('price', '0'))
-
-                            if current_price > 0:
-                                self._positions[symbol] = Position(
-                                    symbol=symbol,
-                                    side="LONG",
-                                    quantity=qty,
-                                    entry_price=current_price,  # 不知道真正入場價
-                                    current_price=current_price,
-                                    unrealized_pnl=Decimal("0"),
-                                    entry_time=datetime.utcnow(),
-                                    stop_loss=current_price * Decimal("0.95"),
-                                    take_profit=current_price * Decimal("1.05")
-                                )
-                                synced.append({
-                                    'symbol': symbol,
-                                    'quantity': str(qty),
-                                    'price': str(current_price)
-                                })
-                                logger.warning(f"⚠️ Synced orphan position: {symbol} = {qty} @ {current_price}")
-                        except Exception as e:
-                            logger.error(f"Failed to sync {symbol}: {e}")
-
-            # 報告結果
-            result = {
-                "synced": synced,
-                "removed": removed,
-                "updated": updated
+            remote[symbol] = {
+                "side": "LONG" if amount > 0 else "SHORT",
+                "quantity": abs(amount),
+                "entry_price": entry_price,
+                "current_price": mark_price if mark_price > 0 else entry_price,
+                "unrealized_pnl": Decimal(str(item.get("unRealizedProfit") or "0")),
             }
 
-            if synced or removed or updated:
-                logger.info(f"🔄 Sync completed: synced={len(synced)}, removed={len(removed)}, updated={len(updated)}")
+        async with self._position_lock:
+            for symbol in list(self._positions):
+                if symbol in tracked_symbols and symbol not in remote:
+                    old = self._positions.pop(symbol)
+                    removed.append({
+                        "symbol": symbol,
+                        "quantity": str(old.quantity),
+                        "reason": "No open USDⓈ-M Futures position"
+                    })
 
-                # 發送 Telegram 通知
-                telegram = get_telegram_notifier()
-                if telegram and telegram.enabled:
-                    await telegram.notify_system_event(
-                        event="Manual Position Sync",
-                        status="info",
-                        details=f"Synced: {synced}, Removed: {removed}, Updated: {updated}"
+            for symbol, data in remote.items():
+                current = self._positions.get(symbol)
+                if current is None:
+                    self._positions[symbol] = Position(
+                        symbol=symbol,
+                        side=data["side"],
+                        quantity=data["quantity"],
+                        entry_price=data["entry_price"],
+                        current_price=data["current_price"],
+                        unrealized_pnl=data["unrealized_pnl"],
+                        entry_time=datetime.utcnow(),
                     )
-            else:
-                logger.info("✅ Positions already in sync with Binance")
+                    synced.append({
+                        "symbol": symbol,
+                        "side": data["side"],
+                        "quantity": str(data["quantity"]),
+                        "entry_price": str(data["entry_price"]),
+                    })
+                    continue
 
-            return result
+                changed = (
+                    current.side != data["side"]
+                    or current.quantity != data["quantity"]
+                    or current.entry_price != data["entry_price"]
+                )
+                if changed:
+                    old_quantity = current.quantity
+                    current.side = data["side"]
+                    current.quantity = data["quantity"]
+                    current.entry_price = data["entry_price"]
+                    updated.append({
+                        "symbol": symbol,
+                        "old_quantity": str(old_quantity),
+                        "new_quantity": str(data["quantity"]),
+                        "side": data["side"],
+                    })
+                current.current_price = data["current_price"]
+                current.unrealized_pnl = data["unrealized_pnl"]
 
-        except Exception as e:
-            logger.error(f"Manual position sync failed: {e}", exc_info=True)
-            raise
+        logger.info(
+            "USDⓈ-M Futures position sync complete: "
+            f"synced={len(synced)}, removed={len(removed)}, updated={len(updated)}"
+        )
+        return {"synced": synced, "removed": removed, "updated": updated}
 
     async def remove_position_record(self, symbol: str) -> Dict[str, Any]:
         """
