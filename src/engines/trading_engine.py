@@ -867,48 +867,67 @@ class TradingEngine:
                     reduce_only=True
                 )
 
-                # 執行
+                # Execute close/reduce order and reconcile the actual fill quantity.
                 if self.config.paper_trading:
-                    # 模擬交易
                     result = await self._paper_trade(order)
-                    order_success = result.get('success', False)
-                    order_id = result.get('order_id', 'paper')
-                    executed_price = result.get('executed_price', current_price)
+                    order_id = result.get("order_id", "paper")
+                    executed_price = Decimal(str(result.get("executed_price", current_price)))
+                    executed_quantity = Decimal(str(
+                        result.get("executed_quantity", order.quantity)
+                        if result.get("success") else "0"
+                    ))
                 else:
-                    # 真實交易
                     results = await futures_order_executor.execute_order(order)
-                    # execute_order 回傳 List[ExecutionResult]
                     result = results[0] if results else None
-                    order_success = result.success if result else False
                     order_id = result.order_id if result else None
-                    executed_price = result.executed_price if result else current_price
+                    executed_price = (
+                        result.executed_price
+                        if result and result.executed_price
+                        else Decimal(str(current_price))
+                    )
+                    executed_quantity = result.executed_quantity if result else Decimal("0")
 
-                if order_success:
-                    # 計算 PnL
-                    pnl_pct = self._calculate_pnl_pct(position, current_price)
+                if executed_quantity > 0:
+                    closed_quantity = min(executed_quantity, position.quantity)
+                    remaining_quantity = max(position.quantity - closed_quantity, Decimal("0"))
+                    exit_price = float(executed_price or current_price)
+                    pnl_pct = self._calculate_pnl_pct(position, exit_price)
+                    fill_ratio = float(closed_quantity / position.quantity) if position.quantity > 0 else 0.0
+                    realized_pnl_pct = pnl_pct * fill_ratio
 
                     async with self._state_lock:
-                        self._daily_pnl += pnl_pct
+                        self._daily_pnl += realized_pnl_pct
 
-                    # 記錄到學習引擎
-                    self.learning_engine.record_trade_result(pnl_pct)
+                    self.learning_engine.record_trade_result(realized_pnl_pct)
 
-                    # 移除持倉
-                    del self._positions[symbol]
+                    position.quantity = remaining_quantity
+                    position.current_price = Decimal(str(exit_price))
+                    if remaining_quantity == 0:
+                        del self._positions[symbol]
+                        logger.info(
+                            f"Closed position for {symbol}: {closed_quantity} @ {exit_price}, "
+                            f"PnL {realized_pnl_pct:.2%}, Reason: {reason}"
+                        )
+                    else:
+                        self._update_position_pnl(symbol)
+                        logger.warning(
+                            f"Partial reduce for {symbol}: closed={closed_quantity}, "
+                            f"remaining={remaining_quantity}; position retained for reconciliation."
+                        )
 
-                    logger.info(f"Closed position for {symbol}: PnL {pnl_pct:.2%}, Reason: {reason}")
-
-                    # 記錄審計
                     await audit_logger.log_trade_execution(
                         trade_id=f"close_{symbol}_{datetime.utcnow().timestamp()}",
                         trade_data={
-                            'symbol': symbol,
-                            'pnl_pct': pnl_pct,
-                            'reason': reason
+                            "symbol": symbol,
+                            "closed_quantity": str(closed_quantity),
+                            "remaining_quantity": str(remaining_quantity),
+                            "executed_price": str(exit_price),
+                            "pnl_pct": realized_pnl_pct,
+                            "reason": reason,
+                            "order_id": order_id or "",
                         }
                     )
 
-                    # WebSocket 廣播平倉事件
                     ws = get_ws_manager()
                     if ws:
                         from src.api.websocket_manager import MessageType
@@ -916,42 +935,38 @@ class TradingEngine:
                             event_type=MessageType.ORDER_FILLED,
                             symbol=symbol,
                             side=order.side,
-                            quantity=float(order.quantity),
-                            price=float(executed_price or current_price),
-                            order_id=order_id or '',
-                            pnl_pct=pnl_pct,
-                            reason=reason
+                            quantity=float(closed_quantity),
+                            price=exit_price,
+                            order_id=order_id or "",
+                            pnl_pct=realized_pnl_pct,
+                            reason=reason,
+                            status="FILLED" if remaining_quantity == 0 else "PARTIALLY_FILLED",
                         )
-                        # 廣播持倉更新（已平倉）
                         await ws.broadcast_position_update(
                             symbol=symbol,
-                            side="CLOSED",
-                            quantity=0,
-                            entry_price=0,
-                            current_price=current_price,
-                            unrealized_pnl=0,
-                            pnl_pct=pnl_pct
+                            side="CLOSED" if remaining_quantity == 0 else position.side.lower(),
+                            quantity=float(remaining_quantity),
+                            entry_price=float(position.entry_price) if remaining_quantity > 0 else 0,
+                            current_price=exit_price,
+                            unrealized_pnl=float(position.unrealized_pnl) if remaining_quantity > 0 else 0,
+                            pnl_pct=realized_pnl_pct,
                         )
 
-                    # 發送 Telegram 通知
                     telegram = get_telegram_notifier()
                     if telegram and telegram.enabled:
-                        # 計算實際盈虧金額
                         entry = float(position.entry_price)
-                        pnl_amount = (current_price - entry) * float(position.quantity)
+                        pnl_amount = (exit_price - entry) * float(closed_quantity)
                         if position.side == "SHORT":
                             pnl_amount = -pnl_amount
-
                         await telegram.notify_order_filled(
                             symbol=symbol,
                             side=order.side,
-                            quantity=float(order.quantity),
-                            price=float(executed_price or current_price),
-                            order_id=order_id or '',
+                            quantity=float(closed_quantity),
+                            price=exit_price,
+                            order_id=order_id or "",
                             pnl=pnl_amount,
-                            pnl_pct=pnl_pct
+                            pnl_pct=realized_pnl_pct,
                         )
-
             except Exception as e:
                 logger.error(f"Failed to close position: {e}")
 
