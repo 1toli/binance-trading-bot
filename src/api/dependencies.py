@@ -49,6 +49,12 @@ async def verify_api_key(
             headers={"WWW-Authenticate": "ApiKey"},
         )
     
+    if key_info.get("scope", "read_only") not in {"trading", "admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions. A trading or admin API key is required.",
+        )
+
     return key_info["name"]
 
 
