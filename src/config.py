@@ -210,6 +210,8 @@ class Settings(BaseSettings):
         description="JWT signing key - MUST be set via SECRET_KEY env var (no insecure default)"
     )
     API_KEY_ROTATION_DAYS: int = 30  # API密钥轮换周期（天）
+    # Optional read-only key for the mobile dashboard; loadable from .env.
+    DASHBOARD_API_KEY: Optional[str] = None
 
     # ==================== 审计日志配置 ====================
     AUDIT_LOG_ENABLED: bool = True
