@@ -30,6 +30,23 @@ class TestPublicEndpoints:
         assert resp.status_code == 200
         assert resp.json()["status"] == "running"
 
+    def test_mobile_dashboard_page(self):
+        resp = client.get("/dashboard")
+        assert resp.status_code == 200
+        assert "USDT 永續合約監控" in resp.text
+        assert "apiKey" in resp.text
+
+    def test_dashboard_summary_requires_valid_auth_and_returns_snapshot(self):
+        resp = client.get("/api/v1/dashboard/summary", headers=_auth("read_only"))
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["success"] is True
+        assert "market" in data
+        assert "private_stream" in data
+        assert "account" in data
+        assert "positions" in data
+        assert "open_orders" in data
+
     def test_health(self):
         resp = client.get("/health")
         assert resp.status_code == 200
