@@ -265,13 +265,15 @@ class SmartOrderExecutor:
     async def execute_order(
         self,
         order: Order,
-        strategy: str = "adaptive"
+        strategy: str = "adaptive",
+        skip_risk_check: bool = False
     ) -> List[ExecutionResult]:
         """执行订单（智能策略）
 
         Args:
             order: 訂單物件
             strategy: 執行策略 (adaptive/twap/vwap/immediate)
+            skip_risk_check: Deprecated and ignored; every order is risk-validated.
         """
         try:
             from src.config import settings
