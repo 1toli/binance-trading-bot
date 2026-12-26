@@ -73,9 +73,13 @@ class DataEngine:
         self.config = config or SubscriptionConfig()
         self.state = ConnectionState.DISCONNECTED
 
-        # WebSocket
+        # Separate routed USD-M Futures sockets: regular market and public depth.
         self.ws = None
+        self.depth_ws = None
         self.ws_url = settings.BINANCE_FUTURES_WS_URL
+        self.depth_ws_url = self.ws_url.replace("/market", "/public")
+        self._connection_tasks = []
+        self._latest_depth: Dict[str, dict] = {}
 
         # 數據緩存（內存）
         self._kline_cache: Dict[str, pd.DataFrame] = {}  # symbol:interval -> DataFrame
@@ -87,6 +91,7 @@ class DataEngine:
         # 回調函數
         self._callbacks: Dict[str, List[Callable]] = {
             'kline': [],
+            'depth': [],
             'signal': [],
             'error': []
         }
@@ -112,8 +117,10 @@ class DataEngine:
         # 初始化特徵存儲
         await feature_store.init()
 
-        # 啟動 WebSocket 連接
-        asyncio.create_task(self._connect_loop())
+        # Klines use /market; high-frequency depth uses a separate /public socket.
+        self._connection_tasks = [asyncio.create_task(self._connect_loop("market"))]
+        if self.config.include_depth:
+            self._connection_tasks.append(asyncio.create_task(self._connect_loop("public")))
 
         # 啟動心跳檢測
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
@@ -126,70 +133,64 @@ class DataEngine:
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
 
-        if self.ws:
-            await self.ws.close()
+        for task in self._connection_tasks:
+            task.cancel()
+        if self._connection_tasks:
+            await asyncio.gather(*self._connection_tasks, return_exceptions=True)
+        self._connection_tasks.clear()
+        for connection in (self.ws, self.depth_ws):
+            if connection:
+                await connection.close()
+        self.ws = None
+        self.depth_ws = None
 
         await feature_store.close()
         logger.info("DataEngine stopped")
 
-    async def _connect_loop(self):
-        """連接循環，處理重連"""
+    async def _connect_loop(self, route: str = "market"):
+        """Maintain an independently reconnecting Futures WebSocket route."""
+        retry_delay = 1
         while self._running:
             try:
-                await self._connect()
+                await self._connect(route)
+                retry_delay = 1
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
-                logger.error(f"WebSocket connection error: {e}")
+                logger.error(f"Futures {route} WebSocket error: {e}")
                 self.state = ConnectionState.RECONNECTING
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, self._max_reconnect_delay)
 
-                # 指數退避
-                await asyncio.sleep(self._reconnect_delay)
-                self._reconnect_delay = min(
-                    self._reconnect_delay * 2,
-                    self._max_reconnect_delay
-                )
-
-    async def _connect(self):
-        """建立 WebSocket 連接"""
+    async def _connect(self, route: str = "market"):
+        """Connect to the correct routed USD-M Futures stream endpoint."""
         self.state = ConnectionState.CONNECTING
-
-        # 構建訂閱流
-        streams = self._build_streams()
-        # USDⓈ-M Futures Kline streams belong to the routed /market endpoint.
-        base_ws_url = self.ws_url.rstrip("/")
+        streams = self._build_streams(route)
+        if not streams:
+            return
+        base_ws_url = self.ws_url.rstrip("/") if route == "market" else self.depth_ws_url.rstrip("/")
         url = f"{base_ws_url}/stream?streams={'/'.join(streams)}"
-
-        logger.info(f"Connecting to WebSocket: {url[:100]}...")
-
-        async with websockets.connect(
-            url,
-            ping_interval=20,
-            ping_timeout=10,
-            close_timeout=5
-        ) as ws:
-            self.ws = ws
+        logger.info(f"Connecting to Futures {route} WebSocket: {url[:120]}...")
+        async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
+            if route == "market":
+                self.ws = ws
+            else:
+                self.depth_ws = ws
             self.state = ConnectionState.CONNECTED
-            self._reconnect_delay = 1  # 重置延遲
-            logger.info("WebSocket connected successfully")
-
-            # 接收消息循環
+            logger.info(f"Futures {route} WebSocket connected")
             async for message in ws:
                 await self._handle_message(message)
 
-    def _build_streams(self) -> List[str]:
-        """構建 WebSocket 訂閱流列表"""
+    def _build_streams(self, route: str = "market") -> List[str]:
+        """Build stream names for a specific Binance Futures route."""
         streams = []
-
         for symbol in self.config.symbols:
             symbol_lower = symbol.lower()
-
-            # K 線流
-            for interval in self.config.intervals:
-                streams.append(f"{symbol_lower}@kline_{interval}")
-
-            # 深度流（可選）
-            if self.config.include_depth:
+            if route == "market":
+                for interval in self.config.intervals:
+                    streams.append(f"{symbol_lower}@kline_{interval}")
+            elif route == "public" and self.config.include_depth:
                 streams.append(f"{symbol_lower}@depth{self.config.depth_levels}@100ms")
-
         return streams
 
     async def _heartbeat_loop(self):
@@ -263,9 +264,22 @@ class DataEngine:
             logger.error(f"Error handling kline: {e}")
 
     async def _handle_depth(self, data: dict):
-        """處理深度數據"""
-        # TODO: 實現深度數據處理
-        pass
+        """Cache partial depth updates and notify depth subscribers."""
+        try:
+            symbol = str(data.get("s", "")).upper()
+            if not symbol:
+                return
+            depth = {
+                "symbol": symbol,
+                "event_time": data.get("E"),
+                "update_id": data.get("lastUpdateId", data.get("u")),
+                "bids": data.get("bids", data.get("b", [])),
+                "asks": data.get("asks", data.get("a", [])),
+            }
+            self._latest_depth[symbol] = depth
+            await self._emit_callback("depth", depth)
+        except Exception as e:
+            logger.error(f"Error handling Futures depth update: {e}")
 
     async def _update_kline_cache(self, cache_key: str, kline: KlineData):
         """更新 K 線緩存"""
