@@ -934,14 +934,6 @@ async def update_trading_settings(
 ):
     """更新交易設定（前端可控制 trading_enabled 和 dry_run）"""
     try:
-        # 更新 trading_enabled
-        if request.trading_enabled is not None:
-            await runtime_settings.set_trading_enabled(
-                request.trading_enabled,
-                changed_by="api"
-            )
-            logger.info(f"trading_enabled updated to {request.trading_enabled} via API")
-
         # Demo execution may only be enabled explicitly while the engine is stopped.
         # Live Futures remains blocked regardless of this setting.
         if request.dry_run is False:
@@ -956,6 +948,14 @@ async def update_trading_settings(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Stop the trading engine before switching from dry-run to Futures Demo."
                 )
+
+        # 更新 trading_enabled
+        if request.trading_enabled is not None:
+            await runtime_settings.set_trading_enabled(
+                request.trading_enabled,
+                changed_by="api"
+            )
+            logger.info(f"trading_enabled updated to {request.trading_enabled} via API")
 
         # 更新 dry_run
         if request.dry_run is not None:
