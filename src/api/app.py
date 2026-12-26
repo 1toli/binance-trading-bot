@@ -1377,7 +1377,7 @@ async def get_dashboard_summary(user: TokenData = RequireAuth):
         return {
             "success": True,
             "market": {
-                "connected": data_engine.get_status().get("state") == "connected",
+                "connected": data_engine.get_status().get("market_connected", False),
                 "prices": data_engine.get_all_prices(),
             },
             "private_stream": {
