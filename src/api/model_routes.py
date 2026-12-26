@@ -1154,7 +1154,7 @@ async def get_current_prediction(symbol: str):
     自動獲取最新市場數據並使用最佳模型進行預測。
     """
     try:
-        from src.services.binance_client import BinanceClient
+        from src.services.binance_futures_client import binance_futures_client
 
         # 獲取最佳模型
         model_data = get_best_ios_model(symbol=symbol)
@@ -1167,10 +1167,10 @@ async def get_current_prediction(symbol: str):
 
         # 嘗試獲取實時市場數據
         try:
-            client = BinanceClient()
+            client = binance_futures_client
 
             # 獲取技術指標
-            ticker = await client.get_ticker(symbol)
+            ticker = await client.get_ticker_24h(symbol)
             klines = await client.get_klines(symbol, "1h", limit=50)
 
             # 計算特徵
@@ -1413,12 +1413,12 @@ async def get_ensemble_prediction(
     自動獲取最新市場數據，使用所有可用模型進行組合預測。
     """
     try:
-        from src.services.binance_client import BinanceClient
+        from src.services.binance_futures_client import binance_futures_client
 
         # 嘗試獲取實時市場數據
         try:
-            client = BinanceClient()
-            ticker = await client.get_ticker(symbol)
+            client = binance_futures_client
+            ticker = await client.get_ticker_24h(symbol)
             klines = await client.get_klines(symbol, "1h", limit=50)
             features = calculate_market_features(ticker, klines)
         except Exception as e:
