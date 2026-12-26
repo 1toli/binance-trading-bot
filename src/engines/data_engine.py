@@ -74,6 +74,10 @@ class DataEngine:
     def __init__(self, config: Optional[SubscriptionConfig] = None):
         self.config = config or SubscriptionConfig()
         self.state = ConnectionState.DISCONNECTED
+        self.route_states = {
+            "market": ConnectionState.DISCONNECTED,
+            "public": ConnectionState.DISCONNECTED,
+        }
 
         # Separate routed USD-M Futures sockets: regular market and public depth.
         self.ws = None
@@ -175,14 +179,22 @@ class DataEngine:
         """Maintain an independently reconnecting Futures WebSocket route."""
         retry_delay = 1
         while self._running:
+            self.route_states[route] = ConnectionState.CONNECTING
             try:
                 await self._connect(route)
+                self.route_states[route] = ConnectionState.DISCONNECTED
                 retry_delay = 1
             except asyncio.CancelledError:
+                self.route_states[route] = ConnectionState.DISCONNECTED
                 raise
             except Exception as e:
                 logger.error(f"Futures {route} WebSocket error: {e}")
+                self.route_states[route] = ConnectionState.RECONNECTING
                 self.state = ConnectionState.RECONNECTING
+                if route == "market":
+                    self.ws = None
+                else:
+                    self.depth_ws = None
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, self._max_reconnect_delay)
 
@@ -386,6 +398,7 @@ class DataEngine:
             else:
                 self.depth_ws = ws
             self.state = ConnectionState.CONNECTED
+            self.route_states[route] = ConnectionState.CONNECTED
             logger.info(f"Futures {route} WebSocket connected")
             async for message in ws:
                 await self._handle_message(message)
@@ -720,6 +733,10 @@ class DataEngine:
         """獲取引擎狀態"""
         return {
             'state': self.state.value,
+            'market_connected': self.route_states["market"] == ConnectionState.CONNECTED and self.ws is not None,
+            'public_connected': self.route_states["public"] == ConnectionState.CONNECTED and self.depth_ws is not None,
+            'market_state': self.route_states["market"].value,
+            'public_state': self.route_states["public"].value,
             'running': self._running,
             'symbols': self.config.symbols,
             'intervals': self.config.intervals,
