@@ -64,16 +64,21 @@ class FuturesOrderExecutor:
                     "Hedge Mode is not supported yet; switch the Futures account to One-way Mode."
                 )
 
-            validation = await risk_management_system.validate_order(order)
-            if not validation.is_valid:
-                return self._failure(f"Risk rejected order: {validation.reason}")
-
             ticker = await binance_futures_client.get_ticker_price(order.symbol)
             if isinstance(ticker, list):
                 ticker = next((x for x in ticker if x.get("symbol") == order.symbol), None)
             if not isinstance(ticker, dict) or not ticker.get("price"):
                 return self._failure(f"Unable to obtain Futures price for {order.symbol}")
             market_price = Decimal(str(ticker["price"]))
+
+            # Market orders must be risk-checked against a live Futures price,
+            # never against a missing or client-supplied placeholder price.
+            if order.order_type.upper() == "MARKET" or order.price is None:
+                order.price = market_price
+
+            validation = await risk_management_system.validate_order(order)
+            if not validation.is_valid:
+                return self._failure(f"Risk rejected order: {validation.reason}")
 
             filters = await self._get_filters(order.symbol)
             lot = filters.get("MARKET_LOT_SIZE") or filters.get("LOT_SIZE")
