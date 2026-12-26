@@ -257,6 +257,8 @@ class BinanceFuturesClient:
         return await self._request("POST", "/fapi/v1/order", params, signed=True)
 
     async def cancel_order(self, symbol: str, order_id: int) -> Dict[str, Any]:
+        if settings.DRY_RUN:
+            raise RuntimeError("DRY_RUN is enabled: order cancellation is blocked")
         if not settings.BINANCE_TESTNET:
             raise RuntimeError("Live Futures order cancellation is disabled")
         return await self._request(
