@@ -1,5 +1,7 @@
 name: CI
 
+# Keep the full matrix running on the Futures integration branch.
+
 on:
   push:
   pull_request:
