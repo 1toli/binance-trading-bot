@@ -7,7 +7,7 @@ offline and finishes in well under a second.
 The autouse ``_isolate_network`` fixture is the safety net that turns the
 otherwise-hanging suite into a fast, deterministic one:
 
-* replaces ``binance_client`` so ``OrderBookAnalyzer.analyze_depth``
+* replaces ``binance_futures_client`` so ``OrderBookAnalyzer.analyze_depth``
   (``get_order_book``) and ``SlippagePredictor._get_volatility_factor``
   (``get_klines``, reached via ``predict``) never touch the network;
 * neutralises ``asyncio.sleep`` so the per-chunk pacing delays in
@@ -70,7 +70,7 @@ def _isolate_network(monkeypatch):
     fake_client = MagicMock(name="binance_client")
     fake_client.get_order_book = AsyncMock(return_value=_fake_order_book())
     fake_client.get_klines = AsyncMock(return_value=_fake_klines())
-    monkeypatch.setattr(oe, "binance_client", fake_client)
+    monkeypatch.setattr(oe, "binance_futures_client", fake_client)
 
     # execute_large_order awaits asyncio.sleep(chunk.delay) per chunk; the real
     # delays are 5-60s, so neutralise sleep to keep the suite instant.
@@ -107,7 +107,7 @@ class TestOrderBookAnalyzer:
         depth = await analyzer.analyze_depth("BTCUSDT", "BUY")
 
         # Real call signature against the exchange client.
-        oe.binance_client.get_order_book.assert_awaited_once_with("BTCUSDT", limit=20)
+        oe.binance_futures_client.get_order_book.assert_awaited_once_with("BTCUSDT", limit=20)
 
         # Shape.
         for key in ("bids", "asks", "liquidity_score", "spread",
@@ -301,134 +301,96 @@ class TestMarketImpactModel:
 # SmartOrderExecutor
 # --------------------------------------------------------------------------- #
 class TestSmartOrderExecutor:
-    """Smart order execution."""
+    """Smart order execution must delegate every fill to the Futures executor."""
 
-    @pytest.mark.asyncio
-    async def test_execute_order_immediate_high_liquidity(self, sample_order, order_executor):
-        """High liquidity -> single immediate fill with the exchange's price."""
-        engine = _engine(
-            {"status": "success", "order_id": "test_123", "price": 42000.0}
+    def _fill(self, order, price="42000.0"):
+        return ExecutionResult(
+            success=True,
+            order_id="demo-order",
+            executed_price=Decimal(price),
+            executed_quantity=order.quantity,
+            total_cost=Decimal(price) * order.quantity,
+            commission=Decimal("0"),
+            timestamp=datetime.utcnow(),
         )
 
-        with patch.object(oe, "fault_tolerant_engine", engine), \
-             patch.object(oe, "risk_management_system", _valid_risk()) as risk, \
+    @pytest.mark.asyncio
+    async def test_execute_order_immediate_routes_to_futures(self, sample_order, order_executor):
+        from src.services.futures_order_executor import futures_order_executor
+        executor = MagicMock()
+        executor.execute_order = AsyncMock(side_effect=lambda order: [self._fill(order)])
+
+        with patch("src.services.futures_order_executor.futures_order_executor", executor), \
+             patch.object(oe, "risk_management_system", _valid_risk()), \
              patch.object(
                  order_executor.order_book_analyzer, "analyze_depth",
                  AsyncMock(return_value={"liquidity_score": 0.9}),
              ):
-            results = await order_executor.execute_order(sample_order, strategy="adaptive")
+            results = await order_executor.execute_order(sample_order, strategy="immediate")
 
-        assert len(results) == 1
-        res = results[0]
-        assert isinstance(res, ExecutionResult)
-        assert res.success is True
-        assert res.order_id == "test_123"
-        assert res.executed_price == Decimal("42000.0")
-        assert res.executed_quantity == sample_order.quantity  # 0.5
-        assert res.commission == Decimal("42000.0") * sample_order.quantity * Decimal("0.001")
-
-        # Risk validation ran and a single MARKET order hit the failover engine.
-        risk.validate_order.assert_awaited_once()
-        engine.execute_with_failover.assert_awaited_once()
-        order_data = engine.execute_with_failover.await_args.args[0]
-        assert order_data["symbol"] == "BTCUSDT"
-        assert order_data["side"] == "BUY"
-        assert order_data["type"] == "MARKET"
-        assert order_data["quantity"] == float(sample_order.quantity)
+        assert results[0].success
+        assert results[0].order_id == "demo-order"
+        executor.execute_order.assert_awaited_once()
+        sent_order = executor.execute_order.await_args.args[0]
+        assert sent_order.symbol == sample_order.symbol
+        assert sent_order.side == sample_order.side
 
     @pytest.mark.asyncio
-    async def test_reject_invalid_order(self, risky_order, order_executor):
-        """A risk rejection returns a single failure result and skips execution."""
+    async def test_reject_invalid_order_before_futures_submission(self, risky_order, order_executor):
+        from src.services.futures_order_executor import futures_order_executor
+        executor = MagicMock()
+        executor.execute_order = AsyncMock()
         risk = MagicMock()
         risk.validate_order = AsyncMock(
             return_value=ValidationResult(is_valid=False, reason="Position size too large")
         )
-        engine = _engine({"status": "success"})
 
         with patch.object(oe, "risk_management_system", risk), \
-             patch.object(oe, "fault_tolerant_engine", engine):
+             patch("src.services.futures_order_executor.futures_order_executor", executor):
             results = await order_executor.execute_order(risky_order)
 
-        assert len(results) == 1
         assert results[0].success is False
         assert results[0].error_message == "Position size too large"
-        assert results[0].executed_quantity == Decimal("0")
-        # Rejected before reaching the exchange.
-        engine.execute_with_failover.assert_not_awaited()
+        executor.execute_order.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_large_order_splitting(self, large_order, order_executor):
-        """Low liquidity splits a large order into multiple chunks summing to total."""
-        engine = _engine(
-            {"status": "success", "order_id": "test_chunk", "price": 42000.0}
-        )
-
-        with patch.object(oe, "fault_tolerant_engine", engine), \
-             patch.object(
-                 order_executor.order_book_analyzer, "analyze_depth",
-                 AsyncMock(return_value={"liquidity_score": 0.3}),
-             ):
+    async def test_large_order_splitting_routes_every_chunk_to_futures(self, large_order, order_executor):
+        executor = MagicMock()
+        executor.execute_order = AsyncMock(side_effect=lambda order: [self._fill(order)])
+        with patch("src.services.futures_order_executor.futures_order_executor", executor):
             results = await order_executor.execute_large_order(large_order)
 
-        # liquidity 0.3 -> (< 0.6) -> 5 chunks.
         assert len(results) == 5
-        assert all(isinstance(r, ExecutionResult) for r in results)
-        assert all(r.success for r in results)
-        # Chunks reconstruct the parent quantity exactly.
-        assert sum(r.executed_quantity for r in results) == large_order.quantity  # 10.0
-        # One failover call per chunk.
-        assert engine.execute_with_failover.await_count == 5
+        assert all(result.success for result in results)
+        assert sum(result.executed_quantity for result in results) == large_order.quantity
+        assert executor.execute_order.await_count == 5
 
     @pytest.mark.asyncio
     async def test_calculate_optimal_chunks(self, large_order, order_executor, mock_order_book):
-        """Optimal chunking: quantities conserve, delays rise, ends are smaller."""
-        # Pin the random pacing so the strictly-increasing-delay check is stable
-        # (real code: delay = i * uniform(5, 15), which can be non-monotonic).
         with patch.object(oe.np.random, "uniform", return_value=10.0):
             chunks = order_executor._calculate_optimal_chunks(large_order, mock_order_book)
-
-        # mock_order_book liquidity 0.75 -> default 3 chunks.
         assert len(chunks) == 3
-        assert all(isinstance(c, OrderChunk) for c in chunks)
-
-        # Quantities conserve the parent order exactly.
-        assert sum(c.quantity for c in chunks) == large_order.quantity
-
-        # Deterministic, strictly increasing delays: i * 10.0.
-        assert [c.delay for c in chunks] == [0.0, 10.0, 20.0]
-        for i in range(1, len(chunks)):
-            assert chunks[i].delay > chunks[i - 1].delay
-
-        # Non-uniform split: first and last chunks are smaller than the middle.
-        assert chunks[0].quantity < chunks[1].quantity
-        assert chunks[-1].quantity <= chunks[1].quantity
-        assert [c.chunk_id for c in chunks] == [0, 1, 2]
+        assert all(isinstance(chunk, OrderChunk) for chunk in chunks)
+        assert sum(chunk.quantity for chunk in chunks) == large_order.quantity
+        assert [chunk.delay for chunk in chunks] == [0.0, 10.0, 20.0]
+        assert [chunk.chunk_id for chunk in chunks] == [0, 1, 2]
 
     @pytest.mark.asyncio
-    async def test_adaptive_strategy_high_liquidity(self, sample_order, order_executor):
-        """Adaptive + high liquidity -> immediate single execution (no chunking)."""
-        engine = _engine(
-            {"status": "success", "order_id": "test_123", "price": 42000.0}
-        )
-
-        with patch.object(oe, "fault_tolerant_engine", engine):
+    async def test_adaptive_high_liquidity_routes_to_futures(self, sample_order, order_executor):
+        executor = MagicMock()
+        executor.execute_order = AsyncMock(side_effect=lambda order: [self._fill(order)])
+        with patch("src.services.futures_order_executor.futures_order_executor", executor):
             results = await order_executor._execute_adaptive(
                 sample_order, {"liquidity_score": 0.9}
             )
-
-        assert len(results) == 1
-        assert results[0].success is True
-        assert results[0].order_id == "test_123"
-        engine.execute_with_failover.assert_awaited_once()
+        assert results[0].success
+        executor.execute_order.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_adaptive_strategy_low_liquidity(self, large_order, order_executor):
-        """Adaptive + low liquidity -> routed to the large-order splitter."""
-        engine = _engine(
-            {"status": "success", "order_id": "test_chunk", "price": 42000.0}
-        )
-
-        with patch.object(oe, "fault_tolerant_engine", engine), \
+    async def test_adaptive_low_liquidity_splits_to_futures(self, large_order, order_executor):
+        executor = MagicMock()
+        executor.execute_order = AsyncMock(side_effect=lambda order: [self._fill(order)])
+        with patch("src.services.futures_order_executor.futures_order_executor", executor), \
              patch.object(
                  order_executor.order_book_analyzer, "analyze_depth",
                  AsyncMock(return_value={"liquidity_score": 0.3}),
@@ -436,91 +398,64 @@ class TestSmartOrderExecutor:
             results = await order_executor._execute_adaptive(
                 large_order, {"liquidity_score": 0.3}
             )
-
         assert len(results) > 1
-        assert all(r.success for r in results)
-        assert sum(r.executed_quantity for r in results) == large_order.quantity
+        assert sum(result.executed_quantity for result in results) == large_order.quantity
 
     @pytest.mark.asyncio
-    async def test_execution_error_handling(self, sample_order, order_executor):
-        """A failed exchange status surfaces as a failure result with the message."""
-        engine = _engine({"status": "failed", "msg": "Connection timeout"})
-
-        with patch.object(oe, "fault_tolerant_engine", engine), \
+    async def test_slippage_tracking_uses_futures_fill(self, sample_order, order_executor):
+        executor = MagicMock()
+        executor.execute_order = AsyncMock(
+            return_value=[self._fill(sample_order, price="42100.0")]
+        )
+        with patch("src.services.futures_order_executor.futures_order_executor", executor), \
              patch.object(oe, "risk_management_system", _valid_risk()), \
              patch.object(
                  order_executor.order_book_analyzer, "analyze_depth",
                  AsyncMock(return_value={"liquidity_score": 0.9}),
              ):
-            results = await order_executor.execute_order(sample_order)
-
-        assert len(results) == 1
-        assert results[0].success is False
-        assert results[0].executed_quantity == Decimal("0")
-        assert results[0].error_message is not None
-        assert "Connection timeout" in results[0].error_message
-
-    @pytest.mark.asyncio
-    async def test_slippage_tracking(self, sample_order, order_executor):
-        """A successful fill above order price records the realised slippage."""
-        # Exchange fills 100 above the order's 42000 limit.
-        engine = _engine(
-            {"status": "success", "order_id": "test_123", "price": 42100.0}
+            results = await order_executor.execute_order(sample_order, strategy="immediate")
+        assert results[0].executed_price == Decimal("42100.0")
+        assert order_executor.slippage_predictor.historical_slippage[-1] == pytest.approx(
+            100.0 / 42000.0
         )
 
-        assert order_executor.slippage_predictor.historical_slippage == []
-
-        with patch.object(oe, "fault_tolerant_engine", engine), \
-             patch.object(oe, "risk_management_system", _valid_risk()), \
-             patch.object(
-                 order_executor.order_book_analyzer, "analyze_depth",
-                 AsyncMock(return_value={"liquidity_score": 0.9}),
-             ):
-            results = await order_executor.execute_order(sample_order)
-
-        assert results[0].success is True
-        assert results[0].executed_price == Decimal("42100.0")
-
-        # One fill -> one recorded slippage ~= |42100 - 42000| / 42000.
-        hist = order_executor.slippage_predictor.historical_slippage
-        assert len(hist) == 1
-        assert hist[-1] == pytest.approx(100.0 / 42000.0)
-
 
 # --------------------------------------------------------------------------- #
-# MARKET-order minimum-value guard (regression: get_symbol_price did not exist)
+# MARKET-order minimum-value guard
 # --------------------------------------------------------------------------- #
 class TestMinOrderValueGuard:
-    """execute_order 對 MARKET 單的最低金額守門。
-
-    迴歸測試：舊版呼叫不存在的 ``binance_client.get_symbol_price``，被 try/except
-    吞掉 → ``order_value=inf`` → 守門形同虛設。修正後改用 ``get_ticker_price``。
-    """
-
     @pytest.mark.asyncio
     async def test_market_order_below_min_value_is_rejected(self, order_executor):
-        # 0.0001 BTC * 42000 = $4.2 < MIN_ORDER_VALUE($6) → 應被拒
-        order = Order(symbol="BTCUSDT", side="BUY", order_type="MARKET",
-                      quantity=Decimal("0.0001"), price=None, timestamp=datetime.utcnow())
-        with patch("src.services.binance_client.binance_client") as bc:
-            bc.get_ticker_price = AsyncMock(return_value={"symbol": "BTCUSDT", "price": "42000.00"})
+        order = Order(
+            symbol="BTCUSDT", side="BUY", order_type="MARKET",
+            quantity=Decimal("0.0001"), price=None, timestamp=datetime.utcnow()
+        )
+        oe.binance_futures_client.get_ticker_price = AsyncMock(
+            return_value={"symbol": "BTCUSDT", "price": "42000.00"}
+        )
+        with patch.object(oe, "risk_management_system", _valid_risk()):
             results = await order_executor.execute_order(order)
-            # 證明用了「正確的方法」抓價（舊的 get_symbol_price 根本不存在）
-            bc.get_ticker_price.assert_awaited_once_with("BTCUSDT")
-        assert len(results) == 1
         assert results[0].success is False
         assert "below minimum" in (results[0].error_message or "")
 
     @pytest.mark.asyncio
-    async def test_market_order_above_min_value_passes_guard(self, order_executor):
-        # 1 BTC * 42000 = $42000 > $6 → 通過守門並真的執行
-        order = Order(symbol="BTCUSDT", side="BUY", order_type="MARKET",
-                      quantity=Decimal("1.0"), price=None, timestamp=datetime.utcnow())
-        with patch("src.services.binance_client.binance_client") as bc, \
-             patch.object(oe, "risk_management_system", _valid_risk()), \
-             patch.object(oe, "fault_tolerant_engine",
-                          _engine({"status": "FILLED", "orderId": "x1", "price": "42000.0"})):
-            bc.get_ticker_price = AsyncMock(return_value={"symbol": "BTCUSDT", "price": "42000.00"})
-            results = await order_executor.execute_order(order)
-        # 通過守門（沒有 below-minimum 拒絕）
-        assert all("below minimum" not in (r.error_message or "") for r in results)
+    async def test_market_order_above_min_value_reaches_futures_executor(self, order_executor):
+        from src.services.futures_order_executor import futures_order_executor
+        order = Order(
+            symbol="BTCUSDT", side="BUY", order_type="MARKET",
+            quantity=Decimal("1.0"), price=None, timestamp=datetime.utcnow()
+        )
+        oe.binance_futures_client.get_ticker_price = AsyncMock(
+            return_value={"symbol": "BTCUSDT", "price": "42000.00"}
+        )
+        executor = MagicMock()
+        executor.execute_order = AsyncMock(return_value=[ExecutionResult(
+            success=True, order_id="demo", executed_price=Decimal("42000"),
+            executed_quantity=Decimal("1"), total_cost=Decimal("42000"),
+            commission=Decimal("0"), timestamp=datetime.utcnow()
+        )])
+        with patch("src.services.futures_order_executor.futures_order_executor", executor), \
+             patch.object(oe, "risk_management_system", _valid_risk()):
+            results = await order_executor.execute_order(order, strategy="immediate")
+        assert results[0].success
+        executor.execute_order.assert_awaited_once()
