@@ -1329,6 +1329,20 @@ async def get_latest_prices():
         return {"prices": {}, "error": str(e)}
 
 
+@app.get("/api/v1/data/private-status")
+async def get_private_data_status(user: TokenData = RequireAuth):
+    """Authenticated snapshot of the USD-M Futures private user stream."""
+    try:
+        from src.engines import data_engine
+        return data_engine.get_private_status()
+    except Exception as e:
+        logger.error(f"Failed to read Futures private stream status: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to read private Futures account status",
+        )
+
+
 @app.get("/api/v1/data/signal/{symbol}")
 async def get_latest_signal(symbol: str):
     """獲取最新交易信號"""
