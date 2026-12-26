@@ -43,6 +43,7 @@ jobs:
           tests/unit/test_futures_order_executor.py
           tests/unit/test_futures_websocket_config.py
           tests/unit/test_futures_client_safety.py
+          tests/unit/test_futures_route_health.py
 
   secret-scan:
     name: Secret scan guard
