@@ -697,7 +697,13 @@ class RiskManagementSystem:
         ]
 
     async def validate_order(self, order: Order) -> ValidationResult:
-        """多层风险验证"""
+        """多层风险验证；减仓单只经过专用的持仓方向/数量验证。"""
+        if order.reduce_only:
+            # Reduce-only orders must match an existing Futures position and
+            # cannot exceed its size; exposure-increasing risk layers do not
+            # block a verified risk-reducing exit.
+            return await self.risk_layers[0].validate(order)
+
         all_warnings = []
         max_risk_score = 0.0
 
