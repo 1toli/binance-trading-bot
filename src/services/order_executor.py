@@ -277,7 +277,6 @@ class SmartOrderExecutor:
         """
         try:
             from src.config import settings
-            from src.services.binance_futures_client import binance_futures_client
 
             # 🆕 0. 最低訂單金額檢查（MARKET 訂單需要獲取當前價格）
             min_order_value = getattr(settings, 'MIN_ORDER_VALUE', 6.0)
