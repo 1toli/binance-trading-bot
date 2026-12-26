@@ -46,6 +46,7 @@ jobs:
           tests/unit/test_futures_route_health.py
           tests/unit/test_runtime_dry_run_sync.py
           tests/unit/test_futures_socket_cleanup.py
+          tests/unit/test_futures_private_reconciliation.py
 
   secret-scan:
     name: Secret scan guard
