@@ -9,7 +9,7 @@ from decimal import Decimal
 from src.logger import logger
 from src.services.risk_manager import Order, risk_management_system
 from src.services.fault_tolerance import fault_tolerant_engine
-from src.services.binance_client import binance_client
+from src.services.binance_futures_client import binance_futures_client
 
 
 @dataclass
@@ -55,7 +55,7 @@ class OrderBookAnalyzer:
                     return cached_data
 
             # 從 Binance 獲取訂單簿
-            order_book = await binance_client.get_order_book(symbol, limit=20)
+            order_book = await binance_futures_client.get_order_book(symbol, limit=20)
 
             if not order_book:
                 logger.warning(f"Failed to get order book for {symbol}, using fallback")
@@ -196,7 +196,7 @@ class SlippagePredictor:
         """获取波动率因子（基於實際市場數據）"""
         try:
             # 獲取 BTC 的最近波動率作為市場基準
-            klines = await binance_client.get_klines("BTCUSDT", "5m", limit=20)
+            klines = await binance_futures_client.get_klines("BTCUSDT", "5m", limit=20)
             if not klines or len(klines) < 10:
                 return 0.5
 
@@ -277,7 +277,7 @@ class SmartOrderExecutor:
         """
         try:
             from src.config import settings
-            from src.services.binance_client import binance_client
+            from src.services.binance_futures_client import binance_futures_client
 
             # 🆕 0. 最低訂單金額檢查（MARKET 訂單需要獲取當前價格）
             min_order_value = getattr(settings, 'MIN_ORDER_VALUE', 6.0)
@@ -285,7 +285,7 @@ class SmartOrderExecutor:
             # 如果是 MARKET 訂單且沒有價格，從 Binance 獲取當前價格
             if order.price is None or float(order.price) == 0:
                 try:
-                    ticker = await binance_client.get_ticker_price(order.symbol)
+                    ticker = await binance_futures_client.get_ticker_price(order.symbol)
                     if not isinstance(ticker, dict) or "price" not in ticker:
                         raise ValueError(f"unexpected ticker response for {order.symbol}: {ticker!r}")
                     current_price = float(ticker["price"])
