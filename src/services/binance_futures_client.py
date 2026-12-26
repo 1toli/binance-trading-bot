@@ -104,6 +104,17 @@ class BinanceFuturesClient:
         params = {"symbol": symbol} if symbol else {}
         return await self._request("GET", "/fapi/v2/ticker/price", params)
 
+    async def get_order_book(
+        self, symbol: str, limit: int = 20
+    ) -> Dict[str, Any]:
+        if limit not in {5, 10, 20, 50, 100, 500, 1000}:
+            raise ValueError("limit must be one of 5, 10, 20, 50, 100, 500, 1000")
+        return await self._request(
+            "GET",
+            "/fapi/v1/depth",
+            {"symbol": symbol.upper(), "limit": limit},
+        )
+
     async def get_klines(
         self, symbol: str, interval: str = "15m", limit: int = 500
     ) -> List[List[Any]]:
