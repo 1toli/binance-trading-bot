@@ -1,0 +1,221 @@
+"""Binance USDⓈ-M Futures REST client.
+
+This client is deliberately isolated from the existing Spot client so existing
+callers are not silently redirected from Spot to Futures.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import time
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
+
+import aiohttp
+
+from src.config import settings
+
+
+class BinanceFuturesAPIError(RuntimeError):
+    """Raised when Binance USDⓈ-M Futures returns an API or HTTP error."""
+
+
+class BinanceFuturesClient:
+    """Async USDⓈ-M Futures client. Orders are demo-only while DRY_RUN is off."""
+
+    LIVE_BASE_URL = "https://fapi.binance.com"
+    DEMO_BASE_URL = "https://demo-fapi.binance.com"
+
+    def __init__(self) -> None:
+        self.api_key = settings.BINANCE_API_KEY
+        self.api_secret = settings.BINANCE_API_SECRET
+        # Reuse the project's testnet switch, but map it to the Futures Demo API.
+        self.base_url = (
+            self.DEMO_BASE_URL if settings.BINANCE_TESTNET else self.LIVE_BASE_URL
+        )
+        self.session: Optional[aiohttp.ClientSession] = None
+        self.recv_window = 5000
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        if self.session is None or self.session.closed:
+            timeout = aiohttp.ClientTimeout(total=15)
+            self.session = aiohttp.ClientSession(timeout=timeout)
+        return self.session
+
+    def _signed_params(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.api_key or not self.api_secret:
+            raise RuntimeError("Binance Futures API credentials are not configured")
+        payload = dict(params)
+        payload.setdefault("recvWindow", self.recv_window)
+        payload["timestamp"] = int(time.time() * 1000)
+        query = urlencode(payload, doseq=True)
+        payload["signature"] = hmac.new(
+            self.api_secret.encode("utf-8"),
+            query.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return payload
+
+    async def _request(
+        self,
+        method: str,
+        endpoint: str,
+        params: Optional[Dict[str, Any]] = None,
+        signed: bool = False,
+    ) -> Any:
+        session = await self._get_session()
+        payload = dict(params or {})
+        headers: Dict[str, str] = {}
+        if self.api_key:
+            headers["X-MBX-APIKEY"] = self.api_key
+        if signed:
+            payload = self._signed_params(payload)
+
+        async with session.request(
+            method.upper(),
+            f"{self.base_url}{endpoint}",
+            params=payload,
+            headers=headers,
+        ) as response:
+            try:
+                data = await response.json(content_type=None)
+            except Exception:
+                data = await response.text()
+            if response.status >= 400:
+                raise BinanceFuturesAPIError(
+                    f"Binance Futures HTTP {response.status}: {data}"
+                )
+            if isinstance(data, dict) and "code" in data and data.get("code", 0) < 0:
+                raise BinanceFuturesAPIError(f"Binance Futures API error: {data}")
+            return data
+
+    # Public market data
+    async def ping(self) -> Dict[str, Any]:
+        return await self._request("GET", "/fapi/v1/ping")
+
+    async def get_server_time(self) -> Dict[str, Any]:
+        return await self._request("GET", "/fapi/v1/time")
+
+    async def get_exchange_info(self) -> Dict[str, Any]:
+        return await self._request("GET", "/fapi/v1/exchangeInfo")
+
+    async def get_ticker_price(self, symbol: Optional[str] = None) -> Any:
+        params = {"symbol": symbol} if symbol else {}
+        return await self._request("GET", "/fapi/v2/ticker/price", params)
+
+    async def get_klines(
+        self, symbol: str, interval: str = "15m", limit: int = 500
+    ) -> List[List[Any]]:
+        if not 1 <= limit <= 1500:
+            raise ValueError("limit must be between 1 and 1500")
+        return await self._request(
+            "GET",
+            "/fapi/v1/klines",
+            {"symbol": symbol.upper(), "interval": interval, "limit": limit},
+        )
+
+    # Signed account and position data
+    async def get_account_info(self) -> Dict[str, Any]:
+        return await self._request("GET", "/fapi/v2/account", signed=True)
+
+    async def get_balance(self) -> List[Dict[str, Any]]:
+        return await self._request("GET", "/fapi/v2/balance", signed=True)
+
+    async def get_positions(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        params = {"symbol": symbol.upper()} if symbol else {}
+        return await self._request(
+            "GET", "/fapi/v2/positionRisk", params=params, signed=True
+        )
+
+    async def get_open_orders(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
+        params = {"symbol": symbol.upper()} if symbol else {}
+        return await self._request(
+            "GET", "/fapi/v1/openOrders", params=params, signed=True
+        )
+
+    async def get_order(
+        self, symbol: str, order_id: Optional[int] = None,
+        orig_client_order_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"symbol": symbol.upper()}
+        if order_id is not None:
+            params["orderId"] = order_id
+        if orig_client_order_id:
+            params["origClientOrderId"] = orig_client_order_id
+        if order_id is None and not orig_client_order_id:
+            raise ValueError("order_id or orig_client_order_id is required")
+        return await self._request("GET", "/fapi/v1/order", params, signed=True)
+
+    # Demo order execution only. Live execution is intentionally blocked here.
+    async def create_order(
+        self,
+        symbol: str,
+        side: str,
+        order_type: str,
+        quantity: Decimal,
+        price: Optional[Decimal] = None,
+        time_in_force: str = "GTC",
+        reduce_only: bool = False,
+        position_side: Optional[str] = None,
+        client_order_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if settings.DRY_RUN:
+            raise RuntimeError("DRY_RUN is enabled: order submission is blocked")
+        if not settings.BINANCE_TESTNET:
+            raise RuntimeError(
+                "Live Futures orders are blocked. A separate live-trading "
+                "authorization gate must be implemented and explicitly enabled."
+            )
+        if side.upper() not in {"BUY", "SELL"}:
+            raise ValueError("side must be BUY or SELL")
+        if order_type.upper() not in {"MARKET", "LIMIT"}:
+            raise ValueError("order_type must be MARKET or LIMIT")
+        try:
+            qty = Decimal(str(quantity))
+        except (InvalidOperation, TypeError):
+            raise ValueError("quantity must be a valid positive decimal")
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError("quantity must be a valid positive decimal")
+
+        params: Dict[str, Any] = {
+            "symbol": symbol.upper(),
+            "side": side.upper(),
+            "type": order_type.upper(),
+            "quantity": format(qty, "f"),
+            "newOrderRespType": "RESULT",
+        }
+        if order_type.upper() == "LIMIT":
+            if price is None:
+                raise ValueError("price is required for LIMIT orders")
+            px = Decimal(str(price))
+            if not px.is_finite() or px <= 0:
+                raise ValueError("price must be a valid positive decimal")
+            params["price"] = format(px, "f")
+            params["timeInForce"] = time_in_force.upper()
+        if reduce_only:
+            params["reduceOnly"] = "true"
+        if position_side:
+            if position_side.upper() not in {"BOTH", "LONG", "SHORT"}:
+                raise ValueError("position_side must be BOTH, LONG, or SHORT")
+            params["positionSide"] = position_side.upper()
+        if client_order_id:
+            params["newClientOrderId"] = client_order_id
+        return await self._request("POST", "/fapi/v1/order", params, signed=True)
+
+    async def cancel_order(self, symbol: str, order_id: int) -> Dict[str, Any]:
+        if not settings.BINANCE_TESTNET:
+            raise RuntimeError("Live Futures order cancellation is disabled")
+        return await self._request(
+            "DELETE",
+            "/fapi/v1/order",
+            {"symbol": symbol.upper(), "orderId": order_id},
+            signed=True,
+        )
+
+    async def close(self) -> None:
+        if self.session and not self.session.closed:
+            await self.session.close()
+
+
+binance_futures_client = BinanceFuturesClient()
