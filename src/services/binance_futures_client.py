@@ -28,8 +28,9 @@ class BinanceFuturesClient:
     DEMO_BASE_URL = "https://demo-fapi.binance.com"
 
     def __init__(self) -> None:
-        self.api_key = settings.BINANCE_API_KEY
-        self.api_secret = settings.BINANCE_API_SECRET
+        # Normalize credentials copied from password managers or mobile keyboards.
+        self.api_key = (settings.BINANCE_API_KEY or "").strip() or None
+        self.api_secret = (settings.BINANCE_API_SECRET or "").strip() or None
         # Reuse the project's testnet switch, but map it to the Futures Demo API.
         self.base_url = (
             self.DEMO_BASE_URL if settings.BINANCE_TESTNET else self.LIVE_BASE_URL
@@ -72,10 +73,18 @@ class BinanceFuturesClient:
         if signed:
             payload = self._signed_params(payload)
 
+        # Send the exact encoded query string that was signed. Letting aiohttp
+        # re-encode a dict can cause Binance -1022 signature mismatches.
+        request_url = f"{self.base_url}{endpoint}"
+        request_params = payload
+        if signed:
+            request_url = f"{request_url}?{urlencode(payload, doseq=True)}"
+            request_params = None
+
         async with session.request(
             method.upper(),
-            f"{self.base_url}{endpoint}",
-            params=payload,
+            request_url,
+            params=request_params,
             headers=headers,
         ) as response:
             try:
