@@ -6,6 +6,8 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from src.api.auth import TokenData, RequireAuth
+
 from src.services.ai_service import ai_service
 from src.services.binance_futures_client import binance_futures_client
 
@@ -49,7 +51,7 @@ def _indicators(klines: List[list]) -> Dict[str, Any]:
 
 
 @router.post("/market-analysis")
-async def analyze_market(request: MarketAnalysisRequest):
+async def analyze_market(request: MarketAnalysisRequest, user: TokenData = RequireAuth):
     """Fetch public Demo-market data and ask Claude for a structured, read-only analysis."""
     symbol = request.symbol.upper()
     interval = request.interval
