@@ -10,6 +10,9 @@ async def test_live_ai_authorization_defaults_to_disabled():
     runtime = RuntimeSettings()
     assert runtime.live_ai_authorized is False
     assert runtime.get_all_settings()["live_ai_authorized"] is False
+    await runtime.set_live_ai_authorized(True, changed_by="test-user")
+    runtime.reset_to_defaults()
+    assert runtime.live_ai_authorized is False
 
 
 @pytest.mark.asyncio
