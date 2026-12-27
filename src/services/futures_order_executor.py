@@ -69,6 +69,9 @@ class FuturesOrderExecutor:
             raise RuntimeError("Exchange-side protective orders require non-dry-run Futures Demo.")
         if position_side not in {"LONG", "SHORT"}:
             raise ValueError("position_side must be LONG or SHORT")
+        quantity = Decimal(str(quantity))
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValueError("Protective order quantity must be a positive decimal")
 
         filters = await self._get_filters(symbol)
         price_filter = filters.get("PRICE_FILTER") or {}
@@ -92,7 +95,12 @@ class FuturesOrderExecutor:
             target = normalize_trigger(take_profit, ROUND_DOWN)
             exit_side = "BUY"
 
-        if stop <= 0 or target <= 0 or stop == target:
+        min_price = Decimal(str(price_filter.get("minPrice") or "0"))
+        max_price = Decimal(str(price_filter.get("maxPrice") or "0"))
+        for trigger in (stop, target):
+            if trigger <= 0 or trigger < min_price or (max_price > 0 and trigger > max_price):
+                raise ValueError(f"Protective trigger {trigger} is outside the exchange price filter")
+        if stop == target:
             raise ValueError("Invalid normalized protective trigger prices")
 
         placed: Dict[str, str] = {}
