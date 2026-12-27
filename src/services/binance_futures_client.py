@@ -282,6 +282,58 @@ class BinanceFuturesClient:
             params["newClientOrderId"] = client_order_id
         return await self._request("POST", "/fapi/v1/order", params, signed=True)
 
+    async def create_protective_stop(
+        self,
+        symbol: str,
+        side: str,
+        stop_price: Decimal,
+        order_type: str = "STOP_MARKET",
+        working_type: str = "MARK_PRICE",
+        client_order_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Place a Demo-only exchange-side close-all protective trigger order.
+
+        Binance closePosition trigger orders must not include quantity or
+        reduceOnly. This method intentionally supports only one-way mode
+        semantics and remains unavailable for Live accounts.
+        """
+        if self.environment != "demo":
+            raise RuntimeError(
+                "Live Futures protective orders are disabled in this build."
+            )
+        if settings.DRY_RUN:
+            raise RuntimeError("DRY_RUN is enabled: protective order submission is blocked")
+        if not settings.BINANCE_TESTNET:
+            raise RuntimeError("Demo protective orders are blocked while BINANCE_TESTNET is false.")
+        normalized_side = side.upper()
+        normalized_type = order_type.upper()
+        normalized_working_type = working_type.upper()
+        if normalized_side not in {"BUY", "SELL"}:
+            raise ValueError("side must be BUY or SELL")
+        if normalized_type not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise ValueError("protective order_type must be STOP_MARKET or TAKE_PROFIT_MARKET")
+        if normalized_working_type not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+            raise ValueError("working_type must be MARK_PRICE or CONTRACT_PRICE")
+        try:
+            trigger = Decimal(str(stop_price))
+        except (InvalidOperation, TypeError):
+            raise ValueError("stop_price must be a valid positive decimal")
+        if not trigger.is_finite() or trigger <= 0:
+            raise ValueError("stop_price must be a valid positive decimal")
+
+        params: Dict[str, Any] = {
+            "symbol": symbol.upper(),
+            "side": normalized_side,
+            "type": normalized_type,
+            "stopPrice": format(trigger, "f"),
+            "closePosition": "true",
+            "workingType": normalized_working_type,
+            "newOrderRespType": "RESULT",
+        }
+        if client_order_id:
+            params["newClientOrderId"] = client_order_id
+        return await self._request("POST", "/fapi/v1/order", params, signed=True)
+
     async def cancel_order(self, symbol: str, order_id: int) -> Dict[str, Any]:
         if self.environment != "demo":
             raise RuntimeError("Live Futures order cancellation is disabled; Live client is read-only.")
