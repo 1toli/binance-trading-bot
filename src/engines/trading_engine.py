@@ -486,6 +486,47 @@ class TradingEngine:
         # Debug: 記錄所有收到的信號
         logger.info(f"📊 Signal received: {symbol} dir={direction} str={strength:.3f}")
         
+        # Replace the lightweight raw composite with the registered multi-strategy ensemble.
+        interval = str(signal.get("interval") or "15m")
+        try:
+            features = await self.data_engine.get_features(symbol, interval=interval)
+            current_price_for_strategy = float(
+                signal.get("price") or self.data_engine.get_latest_price(symbol) or 0
+            )
+            if features is None or len(features) < 50 or current_price_for_strategy <= 0:
+                logger.info("Strategy ensemble skipped %s: feature data unavailable for %s", symbol, interval)
+                return
+            local_position = self._positions.get(symbol)
+            signed_position = 0.0
+            if local_position:
+                signed_position = float(local_position.quantity) * (1 if local_position.side == "LONG" else -1)
+            aggregated = await self.strategy_engine.generate_signals(
+                symbol=symbol,
+                features=features,
+                current_price=current_price_for_strategy,
+                position=signed_position,
+            )
+            signal = {
+                **signal,
+                "direction": int(aggregated.direction),
+                "strength": float(aggregated.strength),
+                "confidence": float(aggregated.confidence),
+                "strategy": "multi_strategy_ensemble",
+                "contributing_strategies": list(aggregated.contributing_strategies or []),
+                "recommendation": aggregated.recommendation,
+                "regime": (aggregated.regime_analysis.regime.value if aggregated.regime_analysis else None),
+                "ensemble_metadata": aggregated.metadata,
+            }
+            direction = signal["direction"]
+            strength = signal["strength"]
+            logger.info(
+                "Strategy ensemble: %s interval=%s direction=%s strength=%.3f confidence=%.3f strategies=%s",
+                symbol, interval, direction, strength, signal["confidence"], signal["contributing_strategies"],
+            )
+        except Exception as exc:
+            logger.warning("Strategy ensemble failed closed for %s: %s", symbol, type(exc).__name__)
+            return
+
         # 獲取當前價格用於虛擬交易
         current_price = signal.get('price', 0)
         if current_price == 0 and symbol in self._positions:
@@ -539,7 +580,8 @@ class TradingEngine:
             return False, {**hold, "reason": "AI service is disabled; automated execution fails closed"}
 
         now = datetime.utcnow()
-        cached = self._ai_decision_cache.get(symbol)
+        cache_key = "{}:{}".format(symbol, signal.get("interval", "15m"))
+        cached = self._ai_decision_cache.get(cache_key)
         strategy_action = "LONG" if direction > 0 else "SHORT"
         if cached:
             age = (now - cached["timestamp"]).total_seconds()
@@ -587,7 +629,7 @@ class TradingEngine:
                 "current_position": self._positions.get(symbol).side if symbol in self._positions else "FLAT",
             }
             decision = await ai_service.generate_trade_decision(snapshot)
-            self._ai_decision_cache[symbol] = {"timestamp": now, "decision": decision}
+            self._ai_decision_cache[cache_key] = {"timestamp": now, "decision": decision}
             approved = (
                 decision.get("action") == strategy_action
                 and float(decision.get("confidence", 0)) >= 0.70
@@ -596,7 +638,7 @@ class TradingEngine:
         except Exception as exc:
             logger.warning("AI confirmation failed closed for %s: %s", symbol, type(exc).__name__)
             failed = {**hold, "reason": "Market data or AI confirmation failed"}
-            self._ai_decision_cache[symbol] = {"timestamp": now, "decision": failed}
+            self._ai_decision_cache[cache_key] = {"timestamp": now, "decision": failed}
             return False, failed
 
     async def _on_error(self, error: Dict[str, Any]):
