@@ -499,7 +499,7 @@ class TradingEngine:
             local_position = self._positions.get(symbol)
             signed_position = 0.0
             if local_position:
-                signed_position = float(local_position.quantity) * (1 if local_position.side == "LONG" else -1)
+                signed_position = 1.0 if local_position.side == "LONG" else -1.0
             aggregated = await self.strategy_engine.generate_signals(
                 symbol=symbol,
                 features=features,
