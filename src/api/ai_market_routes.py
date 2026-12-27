@@ -13,6 +13,36 @@ from src.services.binance_futures_client import binance_futures_client
 
 router = APIRouter(prefix="/ai", tags=["AI Market Analysis"])
 
+@router.get("/trading-status")
+async def get_ai_trading_status(user: TokenData = RequireAuth):
+    """Expose whether the AI decision path is ready; never exposes credentials."""
+    from src.config import settings
+    from src.services.runtime_settings import runtime_settings
+
+    ai_ready = bool(ai_service._enabled and ai_service._client is not None)
+    demo_ready = bool(
+        ai_ready
+        and runtime_settings.trading_enabled
+        and not runtime_settings.dry_run
+        and settings.BINANCE_TESTNET
+    )
+    return {
+        "ai_enabled": ai_ready,
+        "ai_confirmation_gate": True,
+        "multi_strategy_ensemble": True,
+        "trading_enabled": runtime_settings.trading_enabled,
+        "dry_run": runtime_settings.dry_run,
+        "environment": "demo" if settings.BINANCE_TESTNET else "live",
+        "demo_order_path_ready": demo_ready,
+        "live_order_path_locked": True,
+        "message": (
+            "AI strategy confirmation is active; Demo execution is available when trading is enabled and DRY_RUN is false."
+            if demo_ready else
+            "AI decision path is integrated, but execution is not ready. Check AI_ENABLED, Anthropic credentials, trading switch, DRY_RUN and Demo environment."
+        ),
+    }
+
+
 ALLOWED_INTERVALS = {"5m", "15m", "30m", "1h", "4h", "1d"}
 
 
