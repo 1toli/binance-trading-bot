@@ -71,6 +71,69 @@ class TestFuturesOrderSafety:
             )
         client._request.assert_not_awaited()
 
+class TestFuturesProtectiveOrders:
+    async def test_demo_protective_stop_uses_close_position_and_mark_price(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRY_RUN", False)
+        monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+        client = BinanceFuturesClient(environment="demo")
+        client._request = AsyncMock(return_value={"orderId": 77, "status": "NEW"})
+
+        result = await client.create_protective_stop(
+            "BTCUSDT", "SELL", Decimal("62000")
+        )
+
+        assert result["orderId"] == 77
+        client._request.assert_awaited_once_with(
+            "POST",
+            "/fapi/v1/order",
+            {
+                "symbol": "BTCUSDT",
+                "side": "SELL",
+                "type": "STOP_MARKET",
+                "stopPrice": "62000",
+                "closePosition": "true",
+                "workingType": "MARK_PRICE",
+                "newOrderRespType": "RESULT",
+            },
+            signed=True,
+        )
+
+    async def test_dry_run_blocks_protective_stop(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRY_RUN", True)
+        monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+        client = BinanceFuturesClient(environment="demo")
+        client._request = AsyncMock()
+
+        with pytest.raises(RuntimeError, match="DRY_RUN"):
+            await client.create_protective_stop(
+                "BTCUSDT", "SELL", Decimal("62000")
+            )
+        client._request.assert_not_awaited()
+
+    async def test_live_protective_stop_remains_blocked(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRY_RUN", False)
+        client = BinanceFuturesClient(environment="live")
+        client._request = AsyncMock()
+
+        with pytest.raises(RuntimeError, match="Live Futures protective orders are disabled"):
+            await client.create_protective_stop(
+                "BTCUSDT", "SELL", Decimal("62000")
+            )
+        client._request.assert_not_awaited()
+
+    async def test_invalid_protective_stop_is_rejected(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRY_RUN", False)
+        monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+        client = BinanceFuturesClient(environment="demo")
+        client._request = AsyncMock()
+
+        with pytest.raises(ValueError, match="stop_price"):
+            await client.create_protective_stop(
+                "BTCUSDT", "SELL", Decimal("0")
+            )
+        client._request.assert_not_awaited()
+
+
 class TestFuturesRequestSigning:
     def test_credentials_are_trimmed(self, monkeypatch):
         monkeypatch.setattr(settings, "BINANCE_API_KEY", "  demo-key  ")
