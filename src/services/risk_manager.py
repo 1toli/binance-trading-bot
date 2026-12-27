@@ -8,6 +8,14 @@ import numpy as np
 from src.logger import logger
 from src.config import settings
 from src.services.binance_futures_client import binance_futures_client
+
+def _active_futures_client():
+    """Select account reads from the same configured Futures environment."""
+    if settings.BINANCE_TESTNET:
+        return binance_futures_client
+    from src.services.binance_futures_client import binance_futures_live_client
+    return binance_futures_live_client
+
 from src.services.cache_service import cache_service
 
 
@@ -71,7 +79,7 @@ class PositionSizeController(RiskLayer):
                         reason="Exchange reduce-only orders are disabled while DRY_RUN is enabled",
                         risk_score=1.0,
                     )
-                positions = await binance_futures_client.get_positions(order.symbol)
+                positions = await _active_futures_client().get_positions(order.symbol)
                 live_position = next(
                     (p for p in positions if abs(float(p.get("positionAmt") or 0)) > 0),
                     None,
@@ -143,7 +151,7 @@ class PositionSizeController(RiskLayer):
         """取得 USDⓈ-M Futures 帳戶保證金權益；模擬模式使用固定紙上資金。"""
         if settings.DRY_RUN:
             return 10000.0
-        account = await binance_futures_client.get_account_info()
+        account = await _active_futures_client().get_account_info()
         value = float(
             account.get("totalMarginBalance")
             or account.get("totalWalletBalance")
@@ -158,7 +166,7 @@ class PositionSizeController(RiskLayer):
         if settings.DRY_RUN:
             return 0.0
         portfolio_value = await self._get_portfolio_value()
-        positions = await binance_futures_client.get_positions()
+        positions = await _active_futures_client().get_positions()
         exposed_value = 0.0
         for position in positions:
             amount = abs(float(position.get("positionAmt") or 0))
@@ -331,7 +339,7 @@ class CorrelationAnalyzer(RiskLayer):
         """取得 USDⓈ-M Futures 未平倉倉位，供相關性風控使用。"""
         if settings.DRY_RUN:
             return []
-        positions = await binance_futures_client.get_positions()
+        positions = await _active_futures_client().get_positions()
         active = []
         for position in positions:
             amount = abs(float(position.get("positionAmt") or 0))
@@ -361,8 +369,8 @@ class CorrelationAnalyzer(RiskLayer):
 
         try:
             # Get historical K-lines (recent 50 1h candles)
-            klines1 = await binance_futures_client.get_klines(symbol1, "1h", limit=50)
-            klines2 = await binance_futures_client.get_klines(symbol2, "1h", limit=50)
+            klines1 = await _active_futures_client().get_klines(symbol1, "1h", limit=50)
+            klines2 = await _active_futures_client().get_klines(symbol2, "1h", limit=50)
 
             if not klines1 or not klines2:
                 return 0.0
@@ -474,7 +482,7 @@ class BlackSwanProtection(RiskLayer):
         """获取当前波动率（使用最近 K 線計算）"""
         try:
             # 獲取最近 20 根 5 分鐘 K 線
-            klines = await binance_futures_client.get_klines(symbol, "5m", limit=20)
+            klines = await _active_futures_client().get_klines(symbol, "5m", limit=20)
             if not klines or len(klines) < 10:
                 return 0.02
 
@@ -501,7 +509,7 @@ class BlackSwanProtection(RiskLayer):
 
         try:
             # Get recent 200 1h candles (~8 days)
-            klines = await binance_futures_client.get_klines(symbol, "1h", limit=200)
+            klines = await _active_futures_client().get_klines(symbol, "1h", limit=200)
             if not klines or len(klines) < 50:
                 return 0.02
 
@@ -525,7 +533,7 @@ class BlackSwanProtection(RiskLayer):
         """获取当前成交量（最近 1 小時）"""
         try:
             # 獲取最近 1 根 1 小時 K 線
-            klines = await binance_futures_client.get_klines(symbol, "1h", limit=1)
+            klines = await _active_futures_client().get_klines(symbol, "1h", limit=1)
             if not klines:
                 return 1000.0
 
@@ -548,7 +556,7 @@ class BlackSwanProtection(RiskLayer):
 
         try:
             # Get recent 24 1h candles
-            klines = await binance_futures_client.get_klines(symbol, "1h", limit=24)
+            klines = await _active_futures_client().get_klines(symbol, "1h", limit=24)
             if not klines:
                 return 1000.0
 
