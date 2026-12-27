@@ -15,7 +15,7 @@ ALLOWED_INTERVALS = {"5m", "15m", "30m", "1h", "4h", "1d"}
 
 
 class MarketAnalysisRequest(BaseModel):
-    symbol: str = Field(default="BTCUSDT", pattern=r"^[A-Za-z0-9]{5,20}$")
+    symbol: str = Field(default="BTCUSDT")
     interval: str = Field(default="15m")
 
 
@@ -53,6 +53,8 @@ async def analyze_market(request: MarketAnalysisRequest):
     """Fetch public Demo-market data and ask Claude for a structured, read-only analysis."""
     symbol = request.symbol.upper()
     interval = request.interval
+    if not symbol.isalnum() or not 5 <= len(symbol) <= 20:
+        raise HTTPException(status_code=400, detail="Invalid symbol")
     if interval not in ALLOWED_INTERVALS:
         raise HTTPException(status_code=400, detail="Unsupported interval")
     if not ai_service._enabled or ai_service._client is None:
