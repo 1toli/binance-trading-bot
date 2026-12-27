@@ -43,6 +43,18 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
 <section class="panel"><h2>當前持倉</h2><div id="positions" class="empty">等待資料</div></section>
 <section class="panel"><h2>未完成訂單</h2><div id="orders" class="empty">等待資料</div></section>
 <section class="panel">
+  <h2>AI 行情分析（只读）</h2>
+  <div class="muted">分析 Binance USDT 永续合约已收盘 K 线，不会下单。</div>
+  <div class="grid">
+    <div><label for="aiSymbol" class="muted">交易对</label><input id="aiSymbol" value="BTCUSDT" maxlength="20" autocapitalize="characters"></div>
+    <div><label for="aiInterval" class="muted">周期</label><select id="aiInterval" style="width:100%;margin:10px 0;padding:12px;border-radius:10px;background:#0c1728;color:#fff;border:1px solid #34465f"><option>5m</option><option selected>15m</option><option>30m</option><option>1h</option><option>4h</option><option>1d</option></select></div>
+  </div>
+  <button id="runAi">开始 AI 分析</button>
+  <div id="aiStatus" class="status">等待分析</div>
+  <div id="aiMetrics" class="item" aria-live="polite"></div>
+  <div id="aiResult" class="item" style="white-space:pre-wrap;line-height:1.65">分析结果将在这里显示。</div>
+</section>
+<section class="panel">
   <h2>連接狀態</h2>
   <div id="connection" class="muted">等待資料</div>
   <div class="muted" style="margin-top:8px">此頁只讀取帳戶與行情快照。交易仍需在受風控保護的 API 流程中明確操作。</div>
@@ -94,6 +106,35 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
       $("status").textContent=e.message; $("status").className="status bad";
     }
   }
+  $("runAi").addEventListener("click",async()=>{
+    const symbol=$("aiSymbol").value.trim().toUpperCase();
+    const interval=$("aiInterval").value;
+    if(!/^[A-Z0-9]{5,20}$/.test(symbol)){
+      $("aiStatus").textContent="交易對格式不正確"; $("aiStatus").className="status bad"; return;
+    }
+    $("runAi").disabled=true;
+    $("aiStatus").textContent="正在取得行情並分析…"; $("aiStatus").className="status";
+    $("aiMetrics").textContent="";
+    $("aiResult").textContent="請稍候…";
+    try{
+      const response=await fetch("/api/v1/ai/market-analysis",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({symbol,interval}),cache:"no-store"
+      });
+      const data=await response.json();
+      if(!response.ok) throw new Error(data.detail||("分析失敗："+response.status));
+      const i=(data.market_data||{}).indicators||{};
+      $("aiMetrics").textContent="最新收盤價："+fmt(i.last_closed_price)+
+        "｜SMA20："+fmt(i.sma_20)+"｜SMA50："+fmt(i.sma_50)+
+        "｜RSI14："+fmt(i.rsi_14)+"｜成交量比："+fmt(i.volume_ratio)+"x";
+      $("aiResult").textContent=data.analysis||"AI 沒有返回分析內容";
+      $("aiStatus").textContent="分析完成 · "+data.symbol+" · "+data.interval+" · 只讀";
+      $("aiStatus").className="status ok";
+    }catch(e){
+      $("aiStatus").textContent=e.message; $("aiStatus").className="status bad";
+      $("aiResult").textContent="請確認 AI_ENABLED=true、Claude API Key 已在伺服器配置，並重新啟動服務。";
+    }finally{$("runAi").disabled=false;}
+  });
   $("connect").addEventListener("click",()=>{
     key=$("apiKey").value.trim();
     if (!key) { $("status").textContent="請先輸入 API Key"; $("status").className="status bad"; return; }
