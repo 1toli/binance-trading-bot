@@ -243,7 +243,8 @@ class BinanceFuturesClient:
             raise RuntimeError("DRY_RUN is enabled: order submission is blocked")
         if not settings.BINANCE_TESTNET:
             raise RuntimeError(
-                "Demo Futures orders are blocked while BINANCE_TESTNET is false."
+                "Live Futures orders are blocked: Demo Futures orders are disabled "
+                "while BINANCE_TESTNET is false."
             )
         if side.upper() not in {"BUY", "SELL"}:
             raise ValueError("side must be BUY or SELL")
