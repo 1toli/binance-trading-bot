@@ -8,6 +8,7 @@ from src.config import settings
 from src.logger import logger
 from src.services.binance_futures_client import binance_futures_client
 from src.services.risk_manager import Order, risk_management_system
+from src.services.runtime_settings import runtime_settings
 from src.services.order_executor import ExecutionResult
 
 
@@ -56,7 +57,12 @@ class FuturesOrderExecutor:
             if settings.DRY_RUN:
                 return self._failure("DRY_RUN is enabled; exchange order submission is blocked.")
             if not settings.BINANCE_TESTNET:
-                return self._failure("Live Futures execution is disabled; only Futures Demo is allowed.")
+                if not runtime_settings.live_ai_authorized:
+                    return self._failure("Live AI authorization is off; live order submission is blocked.")
+                return self._failure(
+                    "Live AI authorization is recorded, but live execution remains locked "
+                    "until isolated live credentials and mandatory live risk safeguards are implemented."
+                )
 
             mode = await binance_futures_client.get_position_mode()
             if mode.get("dualSidePosition"):
