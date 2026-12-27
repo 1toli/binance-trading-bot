@@ -600,6 +600,8 @@ class DataEngine:
             signal = self._generate_signal(symbol, signal_features)
 
             if signal:
+                signal["interval"] = interval
+                signal["price"] = float(df.iloc[-1]["close"])
                 await feature_store.store_signal(symbol, signal)
                 await self._emit_callback('signal', signal)
 
