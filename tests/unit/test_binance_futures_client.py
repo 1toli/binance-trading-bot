@@ -96,3 +96,49 @@ class TestFuturesRequestSigning:
         ).hexdigest()
         assert signature == expected
 
+
+class TestFuturesEnvironmentIsolation:
+    def test_demo_client_uses_demo_credentials_and_endpoint(self, monkeypatch):
+        monkeypatch.setattr(settings, "BINANCE_DEMO_API_KEY", " demo-key ")
+        monkeypatch.setattr(settings, "BINANCE_DEMO_API_SECRET", " demo-secret ")
+        monkeypatch.setattr(settings, "BINANCE_LIVE_API_KEY", "live-key")
+        monkeypatch.setattr(settings, "BINANCE_LIVE_API_SECRET", "live-secret")
+        monkeypatch.setattr(settings, "BINANCE_API_KEY", "legacy-key")
+        monkeypatch.setattr(settings, "BINANCE_API_SECRET", "legacy-secret")
+
+        from src.services.binance_futures_client import BinanceFuturesClient
+        client = BinanceFuturesClient(environment="demo")
+
+        assert client.api_key == "demo-key"
+        assert client.api_secret == "demo-secret"
+        assert client.base_url == BinanceFuturesClient.DEMO_BASE_URL
+
+    def test_live_client_never_falls_back_to_demo_or_legacy_credentials(self, monkeypatch):
+        monkeypatch.setattr(settings, "BINANCE_DEMO_API_KEY", "demo-key")
+        monkeypatch.setattr(settings, "BINANCE_DEMO_API_SECRET", "demo-secret")
+        monkeypatch.setattr(settings, "BINANCE_LIVE_API_KEY", None)
+        monkeypatch.setattr(settings, "BINANCE_LIVE_API_SECRET", None)
+        monkeypatch.setattr(settings, "BINANCE_API_KEY", "legacy-key")
+        monkeypatch.setattr(settings, "BINANCE_API_SECRET", "legacy-secret")
+
+        from src.services.binance_futures_client import BinanceFuturesClient
+        client = BinanceFuturesClient(environment="live")
+
+        assert client.api_key is None
+        assert client.api_secret is None
+        assert client.base_url == BinanceFuturesClient.LIVE_BASE_URL
+
+    async def test_live_client_cannot_submit_or_cancel_orders(self, monkeypatch):
+        monkeypatch.setattr(settings, "DRY_RUN", False)
+        client = BinanceFuturesClient(environment="live")
+        client._request = AsyncMock()
+
+        with pytest.raises(RuntimeError, match="Live Futures order submission is disabled"):
+            await client.create_order("BTCUSDT", "BUY", "MARKET", Decimal("0.001"))
+        with pytest.raises(RuntimeError, match="Live Futures order cancellation is disabled"):
+            await client.cancel_order("BTCUSDT", 123)
+        client._request.assert_not_awaited()
+
+    def test_unknown_environment_is_rejected(self):
+        with pytest.raises(ValueError, match="environment must be"):
+            BinanceFuturesClient(environment="test")
