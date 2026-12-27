@@ -112,13 +112,14 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
     if(!/^[A-Z0-9]{5,20}$/.test(symbol)){
       $("aiStatus").textContent="交易對格式不正確"; $("aiStatus").className="status bad"; return;
     }
+    if(!key){$("aiStatus").textContent="請先在上方連接 API Key";$("aiStatus").className="status bad";return;}
     $("runAi").disabled=true;
     $("aiStatus").textContent="正在取得行情並分析…"; $("aiStatus").className="status";
     $("aiMetrics").textContent="";
     $("aiResult").textContent="請稍候…";
     try{
       const response=await fetch("/api/v1/ai/market-analysis",{
-        method:"POST",headers:{"Content-Type":"application/json"},
+        method:"POST",headers:{"Content-Type":"application/json","X-API-Key":key},
         body:JSON.stringify({symbol,interval}),cache:"no-store"
       });
       const data=await response.json();
