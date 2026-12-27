@@ -261,10 +261,12 @@ def validate_settings():
 
     # 检查 Binance API 配置
     if settings.TRADING_ENABLED:
-        if not settings.BINANCE_API_KEY:
-            errors.append("BINANCE_API_KEY is required when TRADING_ENABLED=True")
-        if not settings.BINANCE_API_SECRET:
-            errors.append("BINANCE_API_SECRET is required when TRADING_ENABLED=True")
+        demo_api_key = settings.BINANCE_DEMO_API_KEY or settings.BINANCE_API_KEY
+        demo_api_secret = settings.BINANCE_DEMO_API_SECRET or settings.BINANCE_API_SECRET
+        if not demo_api_key:
+            errors.append("BINANCE_DEMO_API_KEY (or legacy BINANCE_API_KEY) is required when TRADING_ENABLED=True")
+        if not demo_api_secret:
+            errors.append("BINANCE_DEMO_API_SECRET (or legacy BINANCE_API_SECRET) is required when TRADING_ENABLED=True")
 
     # 检查 Telegram 配置
     if settings.TELEGRAM_ENABLED:
