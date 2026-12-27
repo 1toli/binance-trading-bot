@@ -3,6 +3,7 @@
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 from typing import Dict, Optional
+from uuid import uuid4
 
 from src.config import settings
 from src.logger import logger
@@ -104,6 +105,11 @@ class FuturesOrderExecutor:
             raise ValueError("Invalid normalized protective trigger prices")
 
         placed: Dict[str, str] = {}
+        # Stable IDs allow lookup when an exchange accepted an order but its response was lost.
+        client_ids = {
+            "stop_loss": f"psl_{uuid4().hex[:20]}",
+            "take_profit": f"ptp_{uuid4().hex[:20]}",
+        }
         try:
             stop_response = await binance_futures_client.create_protective_stop(
                 symbol=symbol,
@@ -111,6 +117,7 @@ class FuturesOrderExecutor:
                 stop_price=stop,
                 order_type="STOP_MARKET",
                 working_type="MARK_PRICE",
+                client_order_id=client_ids["stop_loss"],
             )
             stop_id = stop_response.get("orderId")
             if stop_id is None or stop_response.get("status") not in {"NEW", "ACCEPTED"}:
@@ -123,6 +130,7 @@ class FuturesOrderExecutor:
                 stop_price=target,
                 order_type="TAKE_PROFIT_MARKET",
                 working_type="MARK_PRICE",
+                client_order_id=client_ids["take_profit"],
             )
             target_id = target_response.get("orderId")
             if target_id is None or target_response.get("status") not in {"NEW", "ACCEPTED"}:
@@ -130,19 +138,38 @@ class FuturesOrderExecutor:
             placed["take_profit_order_id"] = str(target_id)
             return placed
         except Exception as exc:
-            # Never leave a known sibling trigger working after an incomplete setup.
-            if placed.get("stop_loss_order_id"):
+            # A timeout does not prove Binance rejected the order. Resolve both
+            # client IDs before cleanup to avoid leaving an orphan trigger.
+            known_ids = {int(value) for value in placed.values()}
+            for role, client_id in client_ids.items():
                 try:
-                    await binance_futures_client.cancel_order(
-                        symbol, int(placed["stop_loss_order_id"])
+                    remote = await binance_futures_client.get_order(
+                        symbol, orig_client_order_id=client_id
                     )
-                except Exception as cancel_exc:
+                    remote_id = remote.get("orderId")
+                    if remote_id is not None and remote.get("status") in {"NEW", "ACCEPTED"}:
+                        known_ids.add(int(remote_id))
+                except Exception:
                     logger.critical(
-                        "Could not cancel orphan protective stop for %s: %s",
-                        symbol, cancel_exc,
+                        "Could not resolve protective order outcome for %s (%s); reconciliation required",
+                        symbol, role,
                     )
+            for order_id in known_ids:
+                try:
+                    await binance_futures_client.cancel_order(symbol, order_id)
+                except Exception as cancel_exc:
+                    try:
+                        open_orders = await binance_futures_client.get_open_orders(symbol)
+                        still_open = any(int(item.get("orderId", -1)) == order_id for item in open_orders)
+                    except Exception:
+                        still_open = True
+                    if still_open:
+                        logger.critical(
+                            "Protective trigger %s may remain open for %s after setup failure: %s",
+                            order_id, symbol, cancel_exc,
+                        )
             # Emergency reduce-only close is attempted even when cancellation
-            # fails; the exchange's closePosition trigger remains protective.
+            # fails; a closePosition trigger is never assumed to be gone.
             try:
                 await binance_futures_client.create_order(
                     symbol=symbol,
