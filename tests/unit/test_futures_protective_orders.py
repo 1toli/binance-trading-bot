@@ -1,0 +1,112 @@
+"""Exchange-side protective order lifecycle tests for Futures Demo."""
+
+from decimal import Decimal
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.config import settings
+from src.services.binance_futures_client import binance_futures_client
+from src.services.futures_order_executor import FuturesOrderExecutor
+
+
+@pytest.fixture
+def demo_settings(monkeypatch):
+    monkeypatch.setattr(settings, "DRY_RUN", False)
+    monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+
+
+@pytest.fixture
+def exchange_filters(monkeypatch):
+    monkeypatch.setattr(
+        binance_futures_client,
+        "get_exchange_info",
+        AsyncMock(return_value={
+            "symbols": [{
+                "symbol": "BTCUSDT",
+                "contractType": "PERPETUAL",
+                "quoteAsset": "USDT",
+                "marginAsset": "USDT",
+                "filters": [
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001"},
+                ],
+            }],
+        }),
+    )
+
+
+@pytest.mark.asyncio
+async def test_long_protective_triggers_are_directionally_rounded(
+    demo_settings, exchange_filters, monkeypatch
+):
+    create = AsyncMock(side_effect=[
+        {"orderId": 101, "status": "NEW"},
+        {"orderId": 102, "status": "NEW"},
+    ])
+    monkeypatch.setattr(binance_futures_client, "create_protective_stop", create)
+    executor = FuturesOrderExecutor()
+
+    result = await executor.place_protective_orders(
+        "BTCUSDT", "LONG", Decimal("49000.04"), Decimal("52000.04"), Decimal("0.01")
+    )
+
+    assert result == {"stop_loss_order_id": "101", "take_profit_order_id": "102"}
+    assert create.await_args_list[0].kwargs["stop_price"] == Decimal("49000.0")
+    assert create.await_args_list[1].kwargs["stop_price"] == Decimal("52000.1")
+    assert create.await_args_list[0].kwargs["side"] == "SELL"
+
+
+@pytest.mark.asyncio
+async def test_short_protective_triggers_are_directionally_rounded(
+    demo_settings, exchange_filters, monkeypatch
+):
+    create = AsyncMock(side_effect=[
+        {"orderId": 201, "status": "NEW"},
+        {"orderId": 202, "status": "NEW"},
+    ])
+    monkeypatch.setattr(binance_futures_client, "create_protective_stop", create)
+    executor = FuturesOrderExecutor()
+
+    await executor.place_protective_orders(
+        "BTCUSDT", "SHORT", Decimal("51000.04"), Decimal("48000.04"), Decimal("0.01")
+    )
+
+    assert create.await_args_list[0].kwargs["stop_price"] == Decimal("51000.1")
+    assert create.await_args_list[1].kwargs["stop_price"] == Decimal("48000.0")
+    assert create.await_args_list[0].kwargs["side"] == "BUY"
+
+
+@pytest.mark.asyncio
+async def test_take_profit_failure_cancels_stop_and_attempts_emergency_close(
+    demo_settings, exchange_filters, monkeypatch
+):
+    create_protective = AsyncMock(side_effect=[
+        {"orderId": 301, "status": "NEW"},
+        RuntimeError("exchange rejected take profit"),
+    ])
+    cancel = AsyncMock(return_value={"status": "CANCELED"})
+    emergency = AsyncMock(return_value={"orderId": 401, "status": "FILLED"})
+    monkeypatch.setattr(binance_futures_client, "create_protective_stop", create_protective)
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+    monkeypatch.setattr(binance_futures_client, "create_order", emergency)
+    executor = FuturesOrderExecutor()
+
+    with pytest.raises(RuntimeError, match="emergency close was attempted"):
+        await executor.place_protective_orders(
+            "BTCUSDT", "LONG", Decimal("49000"), Decimal("52000"), Decimal("0.01")
+        )
+
+    cancel.assert_awaited_once_with("BTCUSDT", 301)
+    emergency.assert_awaited_once()
+    assert emergency.await_args.kwargs["reduce_only"] is True
+    assert emergency.await_args.kwargs["side"] == "SELL"
+    assert emergency.await_args.kwargs["quantity"] == Decimal("0.01")
+
+
+@pytest.mark.asyncio
+async def test_protective_cleanup_attempts_both_orders(demo_settings, monkeypatch):
+    cancel = AsyncMock(return_value={"status": "CANCELED"})
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+    await FuturesOrderExecutor().cancel_protective_orders("BTCUSDT", ["501", "502"])
+    assert cancel.await_count == 2
