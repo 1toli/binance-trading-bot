@@ -48,6 +48,12 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
   <div id="liveAiAuthStatus" class="status">连接后读取授权状态</div>
   <button id="liveAiAuthButton" class="secondary" type="button" disabled>连接后读取授权状态</button>
 </section>
+<section class="panel" id="liveAccountPanel">
+  <h2>Live 账户只读验证</h2>
+  <div class="muted">只检查 Live API 凭证和账户读取权限，不会下单、撤单或修改账户设置。</div>
+  <button id="checkLiveAccount" class="secondary" type="button">验证 Live 账户连接</button>
+  <div id="liveAccountStatus" class="status">尚未验证</div>
+</section>
 <section class="panel">
   <h2>AI 行情分析（只读）</h2>
   <div class="muted">分析 Binance USDT 永续合约已收盘 K 线，不会下单。</div>
@@ -146,6 +152,28 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
       button.dataset.authorized = String(!!data.authorized);
       button.textContent = data.authorized ? "撤销 AI 实盘授权" : "授权 AI 自动买入 / 卖出";
     } catch (e) { $("liveAiAuthStatus").textContent = e.message; $("liveAiAuthStatus").className = "status bad"; }
+    finally { button.disabled = false; }
+  });
+  $("checkLiveAccount").addEventListener("click", async () => {
+    if (!key) { $("liveAccountStatus").textContent = "请先连接具有 trading 权限的后台 API Key"; return; }
+    const button = $("checkLiveAccount"), status = $("liveAccountStatus");
+    button.disabled = true; status.textContent = "正在进行只读验证…"; status.className = "status";
+    try {
+      const response = await fetch("/api/v1/settings/live-account-check", {
+        headers: {"X-API-Key": key}, cache: "no-store"
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || ("验证失败：" + response.status));
+      if (!data.configured) {
+        status.textContent = "Live API 凭证尚未配置；请在服务器 Secrets 中分别设置 BINANCE_LIVE_API_KEY 和 BINANCE_LIVE_API_SECRET。";
+        status.className = "status bad";
+      } else {
+        status.textContent = "连接成功 · Live 账户只读 · 账户交易权限：" + (data.can_trade ? "允许" : "未允许") +
+          " · 钱包余额：" + (data.total_wallet_balance ?? "不可用") +
+          " · 可用余额：" + (data.available_balance ?? "不可用") + "。没有发送任何订单。";
+        status.className = "status ok";
+      }
+    } catch (e) { status.textContent = e.message; status.className = "status bad"; }
     finally { button.disabled = false; }
   });
   $("runAi").addEventListener("click",async()=>{
