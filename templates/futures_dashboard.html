@@ -54,6 +54,12 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
   <button id="checkLiveAccount" class="secondary" type="button">验证 Live 账户连接</button>
   <div id="liveAccountStatus" class="status">尚未验证</div>
 </section>
+<section class="panel" id="aiTradingReadinessPanel">
+  <h2>AI 自动交易状态</h2>
+  <div class="muted">这里显示 AI 是否真正接入策略决策，以及 Demo 执行是否满足启动条件。</div>
+  <div id="aiTradingReadiness" class="status">连接 API Key 后读取</div>
+  <button id="refreshAITradingReadiness" class="secondary" type="button">刷新 AI 交易状态</button>
+</section>
 <section class="panel">
   <h2>AI 行情分析（只读）</h2>
   <div class="muted">分析 Binance USDT 永续合约已收盘 K 线，不会下单。</div>
@@ -118,6 +124,27 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
       $("status").textContent=e.message; $("status").className="status bad";
     }
   }
+  async function refreshAITradingReadiness() {
+    const status = $("aiTradingReadiness");
+    if (!key) { status.textContent = "请先连接后台 API Key"; return; }
+    try {
+      const response = await fetch("/api/v1/ai/trading-status", {
+        headers: {"X-API-Key": key}, cache: "no-store"
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || ("读取失败：" + response.status));
+      status.textContent =
+        "AI 决策：" + (data.ai_enabled ? "已启用" : "未启用") +
+        " · 多策略引擎：" + (data.multi_strategy_ensemble ? "已接入" : "未接入") +
+        " · AI 信号复核：" + (data.ai_confirmation_gate ? "已接入" : "未接入") +
+        " · 交易开关：" + (data.trading_enabled ? "开启" : "关闭") +
+        " · DRY_RUN：" + (data.dry_run ? "开启（模拟）" : "关闭") +
+        " · 环境：" + data.environment +
+        " · Demo 执行：" + (data.demo_order_path_ready ? "满足基础条件" : "未就绪") +
+        " · Live 下单：锁定。 " + data.message;
+      status.className = "status " + (data.demo_order_path_ready ? "ok" : "bad");
+    } catch (e) { status.textContent = e.message; status.className = "status bad"; }
+  }
   async function refreshLiveAuthorization() {
     const status = $("liveAiAuthStatus"), button = $("liveAiAuthButton");
     if (!key) { status.textContent = "请先连接具有 trading 权限的后台 API Key"; return; }
@@ -176,6 +203,7 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
     } catch (e) { status.textContent = e.message; status.className = "status bad"; }
     finally { button.disabled = false; }
   });
+  $("refreshAITradingReadiness").addEventListener("click", refreshAITradingReadiness);
   $("runAi").addEventListener("click",async()=>{
     const symbol=$("aiSymbol").value.trim().toUpperCase();
     const interval=$("aiInterval").value;
@@ -210,7 +238,7 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
     key=$("apiKey").value.trim();
     if (!key) { $("status").textContent="請先輸入 API Key"; $("status").className="status bad"; return; }
     if(timer) clearInterval(timer);
-    refresh(); refreshLiveAuthorization(); timer=setInterval(refresh,5000);
+    refresh(); refreshLiveAuthorization(); refreshAITradingReadiness(); timer=setInterval(refresh,5000);
   });
   $("disconnect").addEventListener("click",()=>{
     key=""; if(timer) clearInterval(timer); timer=null; $("apiKey").value="";
