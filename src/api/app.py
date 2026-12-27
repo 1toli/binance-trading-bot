@@ -197,6 +197,10 @@ app.include_router(ai_router, prefix="/api/v1")
 from src.api.ai_market_routes import router as ai_market_router
 app.include_router(ai_market_router, prefix="/api/v1")
 
+# Live account verification is strictly read-only; no order routes are exposed.
+from src.api.live_account_routes import router as live_account_router
+app.include_router(live_account_router, prefix="/api/v1")
+
 # 掛載通知系統路由
 from src.api.notification_routes import router as notification_router
 app.include_router(notification_router)
