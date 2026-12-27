@@ -89,6 +89,7 @@ async def test_take_profit_failure_cancels_stop_and_attempts_emergency_close(
     emergency = AsyncMock(return_value={"orderId": 401, "status": "FILLED"})
     monkeypatch.setattr(binance_futures_client, "create_protective_stop", create_protective)
     monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+    monkeypatch.setattr(binance_futures_client, "get_order", AsyncMock(side_effect=RuntimeError("not found")))
     monkeypatch.setattr(binance_futures_client, "create_order", emergency)
     executor = FuturesOrderExecutor()
 
@@ -110,3 +111,26 @@ async def test_protective_cleanup_attempts_both_orders(demo_settings, monkeypatc
     monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
     await FuturesOrderExecutor().cancel_protective_orders("BTCUSDT", ["501", "502"])
     assert cancel.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_stop_submission_is_looked_up_and_cancelled(
+    demo_settings, exchange_filters, monkeypatch
+):
+    create_protective = AsyncMock(side_effect=TimeoutError("response lost"))
+    lookup = AsyncMock(return_value={"orderId": 601, "status": "NEW"})
+    cancel = AsyncMock(return_value={"status": "CANCELED"})
+    emergency = AsyncMock(return_value={"orderId": 602, "status": "FILLED"})
+    monkeypatch.setattr(binance_futures_client, "create_protective_stop", create_protective)
+    monkeypatch.setattr(binance_futures_client, "get_order", lookup)
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+    monkeypatch.setattr(binance_futures_client, "create_order", emergency)
+
+    with pytest.raises(RuntimeError, match="emergency close was attempted"):
+        await FuturesOrderExecutor().place_protective_orders(
+            "BTCUSDT", "LONG", Decimal("49000"), Decimal("52000"), Decimal("0.01")
+        )
+
+    assert lookup.await_count == 2
+    cancel.assert_awaited_once_with("BTCUSDT", 601)
+    emergency.assert_awaited_once()
