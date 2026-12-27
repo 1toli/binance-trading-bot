@@ -111,6 +111,11 @@ class TradingSettingsResponse(BaseModel):
     max_position_size: float
     max_daily_loss: float
 
+class LiveAIAuthRequest(BaseModel):
+    """Explicit consent to authorize or revoke live AI trade intent."""
+    authorized: bool
+    confirmation: str = ""
+
 
 # ==================== FastAPI 应用 ====================
 
@@ -988,6 +993,32 @@ async def update_trading_settings(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update settings: {str(e)}"
         )
+
+
+@app.get("/api/v1/settings/live-ai-authorization")
+async def get_live_ai_authorization(user: TokenData = Depends(require_scope("trading"))):
+    """Return current session's explicit live-AI authorization state."""
+    return {
+        "authorized": runtime_settings.live_ai_authorized,
+        "execution_enabled": False,
+        "message": "Authorization is recorded for this session; live order execution remains locked."
+    }
+
+
+@app.put("/api/v1/settings/live-ai-authorization")
+async def set_live_ai_authorization(
+    request: LiveAIAuthRequest,
+    user: TokenData = Depends(require_scope("trading"))
+):
+    """Record user consent; this endpoint never unlocks live order execution."""
+    if request.authorized and request.confirmation != "ENABLE_LIVE_AI_TRADING":
+        raise HTTPException(status_code=400, detail="Explicit live-trading confirmation is required.")
+    await runtime_settings.set_live_ai_authorized(request.authorized, changed_by=user.sub)
+    return {
+        "authorized": runtime_settings.live_ai_authorized,
+        "execution_enabled": False,
+        "message": "Authorization recorded. Live order execution is still locked." if request.authorized else "Live AI authorization revoked."
+    }
 
 
 @app.get("/api/v1/settings/trading/history")
