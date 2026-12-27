@@ -16,7 +16,15 @@ import threading
 from src.config import settings
 from src.logger import logger
 from src.services.runtime_settings import runtime_settings
-from src.services.binance_futures_client import binance_futures_client
+from src.services.binance_futures_client import (
+    binance_futures_client,
+    binance_futures_live_client,
+)
+
+def _active_futures_client():
+    """Use one consistent account/environment for Futures reads."""
+    return binance_futures_client if settings.BINANCE_TESTNET else binance_futures_live_client
+
 from src.services.risk_manager import risk_management_system, Order
 from src.services.futures_order_executor import futures_order_executor
 from src.services.fault_tolerance import fault_tolerant_engine
@@ -594,7 +602,7 @@ class TradingEngine:
                 )
 
         try:
-            candles = await binance_futures_client.get_klines(symbol, interval="5m", limit=80)
+            candles = await _active_futures_client().get_klines(symbol, interval="5m", limit=80)
             closed = candles[:-1] if len(candles) > 1 else candles
             closes = [float(row[4]) for row in closed]
             volumes = [float(row[5]) for row in closed]
@@ -675,7 +683,7 @@ class TradingEngine:
             if not price:
                 # 嘗試從 Binance 獲取價格
                 try:
-                    ticker = await binance_futures_client.get_ticker_price(symbol)
+                    ticker = await _active_futures_client().get_ticker_price(symbol)
                     price = Decimal(str(ticker.get('price', 0)))
                 except:
                     return
@@ -1232,7 +1240,7 @@ class TradingEngine:
                     self._available_balance = Decimal("10000")
                 return
 
-            account = await binance_futures_client.get_account_info()
+            account = await _active_futures_client().get_account_info()
             total = Decimal(str(
                 account.get("totalMarginBalance")
                 or account.get("totalWalletBalance")
@@ -1276,13 +1284,13 @@ class TradingEngine:
         removed: List[Dict[str, Any]] = []
         updated: List[Dict[str, Any]] = []
 
-        mode = await binance_futures_client.get_position_mode()
+        mode = await _active_futures_client().get_position_mode()
         if mode.get("dualSidePosition"):
             raise RuntimeError(
                 "Hedge Mode is not supported by this engine yet; switch the Futures account to One-way Mode."
             )
 
-        remote_positions = await binance_futures_client.get_positions()
+        remote_positions = await _active_futures_client().get_positions()
         remote: Dict[str, Dict[str, Any]] = {}
         tracked_symbols = set(self.config.symbols)
 
