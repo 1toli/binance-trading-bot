@@ -70,3 +70,29 @@ class TestFuturesOrderSafety:
                 "BTCUSDT", "HOLD", "MARKET", Decimal("0.001")
             )
         client._request.assert_not_awaited()
+
+class TestFuturesRequestSigning:
+    def test_credentials_are_trimmed(self, monkeypatch):
+        monkeypatch.setattr(settings, "BINANCE_API_KEY", "  demo-key  ")
+        monkeypatch.setattr(settings, "BINANCE_API_SECRET", "  demo-secret  ")
+        client = BinanceFuturesClient()
+        assert client.api_key == "demo-key"
+        assert client.api_secret == "demo-secret"
+
+    def test_signed_params_use_hmac_sha256_over_encoded_query(self, monkeypatch):
+        import hashlib
+        import hmac
+        from urllib.parse import urlencode
+
+        monkeypatch.setattr(settings, "BINANCE_API_KEY", "demo-key")
+        monkeypatch.setattr(settings, "BINANCE_API_SECRET", " demo-secret ")
+        client = BinanceFuturesClient()
+        signed = client._signed_params({"symbol": "BTCUSDT", "origClientOrderId": "mobile test"})
+        signature = signed.pop("signature")
+        expected = hmac.new(
+            b"demo-secret",
+            urlencode(signed, doseq=True).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        assert signature == expected
+
