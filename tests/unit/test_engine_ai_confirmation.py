@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.engines import trading_engine as engine_module
+from importlib import import_module
+
+engine_module = import_module('src.engines.trading_engine')
 
 
 @pytest.mark.asyncio
