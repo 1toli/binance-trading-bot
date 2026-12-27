@@ -214,7 +214,9 @@ class DataEngine:
                     # USD-M Futures Demo uses root + /ws/<listenKey>.
                     url = f"{base.rstrip('/')}/ws/{self.listen_key}"
                 else:
-                    url = f"{base}?listenKey={self.listen_key}&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE"
+                    # Current USD-M routed private stream uses the listenKey in
+                    # the path: /private/ws/<listenKey> (not query parameters).
+                    url = f"{base}/ws/{self.listen_key}"
                 logger.info("Connecting to Binance USD-M Futures private user stream")
                 async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
                     self.private_ws = ws
