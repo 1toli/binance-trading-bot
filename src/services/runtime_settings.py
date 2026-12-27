@@ -34,6 +34,9 @@ class RuntimeSettings:
         self._trading_enabled: bool = settings.TRADING_ENABLED
         self._default_dry_run: bool = settings.DRY_RUN
         self._dry_run: bool = self._default_dry_run
+        # Session-only consent; resets to False on process restart.
+        # This never bypasses the exchange client's live-order safety lock.
+        self._live_ai_authorized: bool = False
 
         # 變更歷史記錄
         self._change_history: List[SettingChange] = []
@@ -43,6 +46,7 @@ class RuntimeSettings:
         self._callbacks: Dict[str, List[Callable]] = {
             "trading_enabled": [],
             "dry_run": [],
+            "live_ai_authorized": [],
         }
 
         # 鎖（防止並發修改）
@@ -132,6 +136,22 @@ class RuntimeSettings:
 
             return True
 
+    @property
+    def live_ai_authorized(self) -> bool:
+        return self._live_ai_authorized
+
+    async def set_live_ai_authorized(self, value: bool, changed_by: str = "api") -> bool:
+        """Record or revoke explicit session-only user consent."""
+        async with self._lock:
+            old_value = self._live_ai_authorized
+            if old_value == value:
+                return True
+            self._live_ai_authorized = value
+            self._record_change("live_ai_authorized", old_value, value, changed_by)
+            logger.warning("LIVE_AI_AUTHORIZATION changed: %s -> %s (by %s)", old_value, value, changed_by)
+            await self._trigger_callbacks("live_ai_authorized", value)
+            return True
+
     def _record_change(self, key: str, old_value: Any, new_value: Any, changed_by: str):
         """記錄設定變更"""
         change = SettingChange(
@@ -174,6 +194,7 @@ class RuntimeSettings:
         return {
             "trading_enabled": self._trading_enabled,
             "dry_run": self._dry_run,
+            "live_ai_authorized": self._live_ai_authorized,
             # 以下為只讀設定（來自 config.py）
             "testnet": settings.BINANCE_TESTNET,
             "trading_pairs": settings.TRADING_PAIRS,
