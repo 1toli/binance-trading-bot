@@ -1,7 +1,7 @@
 """安全的 Binance USDⓈ-M Futures 订单执行器。"""
 
 from datetime import datetime
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
 from typing import Dict, Optional
 
 from src.config import settings
