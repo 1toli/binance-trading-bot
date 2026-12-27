@@ -21,6 +21,7 @@ from src.services.risk_manager import risk_management_system, Order
 from src.services.futures_order_executor import futures_order_executor
 from src.services.fault_tolerance import fault_tolerant_engine
 from src.services.audit_logger import audit_logger
+from src.services.ai_service import ai_service
 from src.services.monitoring import metrics_collector
 
 from .data_engine import DataEngine, SubscriptionConfig
@@ -151,6 +152,9 @@ class TradingEngine:
         # 訂單冪等性：記錄最近處理過的訂單，防止重複下單
         self._recent_orders: Dict[str, datetime] = {}  # symbol -> last_order_time
         self._order_cooldown_seconds: int = 30  # 同一 symbol 最少間隔秒數
+        # Cache AI confirmations briefly so each symbol does not incur an LLM call on every tick.
+        self._ai_decision_cache: Dict[str, Dict[str, Any]] = {}
+        self._ai_decision_interval_seconds: int = 300
 
         # 賬戶信息
         self._account_balance: Decimal = Decimal("0")
@@ -504,8 +508,96 @@ class TradingEngine:
             logger.debug(f"Signal too weak: {strength:.3f} < {self.config.min_signal_strength}")
             return
 
-        # 處理信號
+        # AI must explicitly confirm the quantitative strategy signal before it can reach execution.
+        approved, ai_decision = await self._ai_confirm_signal(symbol, direction, strength, signal)
+        if not approved:
+            logger.info(
+                "AI blocked strategy signal: %s action=%s confidence=%.2f reason=%s",
+                symbol,
+                ai_decision.get("action", "HOLD"),
+                float(ai_decision.get("confidence", 0)),
+                ai_decision.get("reason", "not confirmed"),
+            )
+            return
+
+        signal = dict(signal)
+        signal["ai_decision"] = ai_decision
+        logger.info(
+            "AI confirmed signal: %s action=%s confidence=%.2f",
+            symbol, ai_decision["action"], ai_decision["confidence"]
+        )
         await self._process_signal(symbol, direction, strength, signal)
+
+    async def _ai_confirm_signal(
+        self, symbol: str, direction: int, strength: float, signal: Dict[str, Any]
+    ) -> tuple[bool, Dict[str, Any]]:
+        """Use Claude to confirm, never reverse, the existing strategy direction."""
+        hold = {"action": "HOLD", "confidence": 0.0, "reason": "AI confirmation unavailable"}
+        if direction == 0:
+            return False, {**hold, "reason": "Strategy has no directional signal"}
+        if not ai_service._enabled or ai_service._client is None:
+            return False, {**hold, "reason": "AI service is disabled; automated execution fails closed"}
+
+        now = datetime.utcnow()
+        cached = self._ai_decision_cache.get(symbol)
+        strategy_action = "LONG" if direction > 0 else "SHORT"
+        if cached:
+            age = (now - cached["timestamp"]).total_seconds()
+            if age < self._ai_decision_interval_seconds:
+                decision = cached["decision"]
+                return (
+                    decision.get("action") == strategy_action
+                    and float(decision.get("confidence", 0)) >= 0.70,
+                    decision,
+                )
+
+        try:
+            candles = await binance_futures_client.get_klines(symbol, interval="5m", limit=80)
+            closed = candles[:-1] if len(candles) > 1 else candles
+            closes = [float(row[4]) for row in closed]
+            volumes = [float(row[5]) for row in closed]
+            if len(closes) < 55:
+                return False, {**hold, "reason": "Not enough closed candles for AI review"}
+            changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+            gains = [max(value, 0.0) for value in changes[-14:]]
+            losses = [max(-value, 0.0) for value in changes[-14:]]
+            avg_gain = sum(gains) / 14
+            avg_loss = sum(losses) / 14
+            rsi = 100.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+            average_volume = sum(volumes[-21:-1]) / 20
+            snapshot = {
+                "symbol": symbol,
+                "interval": "5m",
+                "closed_candles_only": True,
+                "last_closed_price": closes[-1],
+                "sma_20": sum(closes[-20:]) / 20,
+                "sma_50": sum(closes[-50:]) / 50,
+                "rsi_14": round(rsi, 2),
+                "last_volume": volumes[-1],
+                "average_volume_20": average_volume,
+                "volume_ratio": volumes[-1] / average_volume if average_volume else None,
+                "recent_closes": closes[-10:],
+                "strategy_signal": {
+                    "direction": strategy_action,
+                    "strength": float(strength),
+                    "confidence": float(signal.get("confidence", 0.0)),
+                    "source": signal.get("strategy", "strategy_engine"),
+                    "contributing_strategies": signal.get("contributing_strategies", []),
+                },
+                "current_position": self._positions.get(symbol).side if symbol in self._positions else "FLAT",
+            }
+            decision = await ai_service.generate_trade_decision(snapshot)
+            self._ai_decision_cache[symbol] = {"timestamp": now, "decision": decision}
+            approved = (
+                decision.get("action") == strategy_action
+                and float(decision.get("confidence", 0)) >= 0.70
+            )
+            return approved, decision
+        except Exception as exc:
+            logger.warning("AI confirmation failed closed for %s: %s", symbol, type(exc).__name__)
+            failed = {**hold, "reason": "Market data or AI confirmation failed"}
+            self._ai_decision_cache[symbol] = {"timestamp": now, "decision": failed}
+            return False, failed
 
     async def _on_error(self, error: Dict[str, Any]):
         """錯誤回調"""
