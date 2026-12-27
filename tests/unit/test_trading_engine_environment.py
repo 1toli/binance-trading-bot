@@ -1,7 +1,9 @@
 """Trading engine Futures environment selection tests."""
 
 from src.config import settings
-from src.engines import trading_engine
+import importlib
+
+trading_engine = importlib.import_module("src.engines.trading_engine")
 from src.services.binance_futures_client import (
     binance_futures_demo_client,
     binance_futures_live_client,
