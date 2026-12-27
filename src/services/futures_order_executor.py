@@ -51,6 +51,122 @@ class FuturesOrderExecutor:
             }
         return self._symbol_filters[symbol]
 
+    async def place_protective_orders(
+        self,
+        symbol: str,
+        position_side: str,
+        stop_loss: Decimal,
+        take_profit: Decimal,
+        quantity: Decimal,
+    ) -> Dict[str, str]:
+        """Place and verify both exchange-side close-all triggers on Demo.
+
+        If either trigger cannot be confirmed, cancel any sibling trigger and
+        immediately attempt a reduce-only market close. A caller must not
+        treat the position as protected unless this method returns both IDs.
+        """
+        if settings.DRY_RUN or not settings.BINANCE_TESTNET:
+            raise RuntimeError("Exchange-side protective orders require non-dry-run Futures Demo.")
+        if position_side not in {"LONG", "SHORT"}:
+            raise ValueError("position_side must be LONG or SHORT")
+
+        filters = await self._get_filters(symbol)
+        price_filter = filters.get("PRICE_FILTER") or {}
+        tick = Decimal(str(price_filter.get("tickSize") or "0"))
+        if tick <= 0:
+            raise ValueError(f"Missing valid price tick size for {symbol}")
+
+        def normalize_trigger(value: Decimal, rounding) -> Decimal:
+            price = Decimal(str(value))
+            if not price.is_finite() or price <= 0:
+                raise ValueError("Protective trigger prices must be positive decimals")
+            return (price / tick).to_integral_value(rounding=rounding) * tick
+
+        # Keep triggers on the protective side of the requested level.
+        if position_side == "LONG":
+            stop = normalize_trigger(stop_loss, ROUND_DOWN)
+            target = normalize_trigger(take_profit, ROUND_UP)
+            exit_side = "SELL"
+        else:
+            stop = normalize_trigger(stop_loss, ROUND_UP)
+            target = normalize_trigger(take_profit, ROUND_DOWN)
+            exit_side = "BUY"
+
+        if stop <= 0 or target <= 0 or stop == target:
+            raise ValueError("Invalid normalized protective trigger prices")
+
+        placed: Dict[str, str] = {}
+        try:
+            stop_response = await binance_futures_client.create_protective_stop(
+                symbol=symbol,
+                side=exit_side,
+                stop_price=stop,
+                order_type="STOP_MARKET",
+                working_type="MARK_PRICE",
+            )
+            stop_id = stop_response.get("orderId")
+            if stop_id is None or stop_response.get("status") not in {"NEW", "ACCEPTED"}:
+                raise RuntimeError("Exchange did not confirm the stop-loss trigger")
+            placed["stop_loss_order_id"] = str(stop_id)
+
+            target_response = await binance_futures_client.create_protective_stop(
+                symbol=symbol,
+                side=exit_side,
+                stop_price=target,
+                order_type="TAKE_PROFIT_MARKET",
+                working_type="MARK_PRICE",
+            )
+            target_id = target_response.get("orderId")
+            if target_id is None or target_response.get("status") not in {"NEW", "ACCEPTED"}:
+                raise RuntimeError("Exchange did not confirm the take-profit trigger")
+            placed["take_profit_order_id"] = str(target_id)
+            return placed
+        except Exception as exc:
+            # Never leave a known sibling trigger working after an incomplete setup.
+            if placed.get("stop_loss_order_id"):
+                try:
+                    await binance_futures_client.cancel_order(
+                        symbol, int(placed["stop_loss_order_id"])
+                    )
+                except Exception as cancel_exc:
+                    logger.critical(
+                        "Could not cancel orphan protective stop for %s: %s",
+                        symbol, cancel_exc,
+                    )
+            # Emergency reduce-only close is attempted even when cancellation
+            # fails; the exchange's closePosition trigger remains protective.
+            try:
+                await binance_futures_client.create_order(
+                    symbol=symbol,
+                    side="SELL" if position_side == "LONG" else "BUY",
+                    order_type="MARKET",
+                    quantity=Decimal(str(quantity)),
+                    reduce_only=True,
+                )
+            except Exception as close_exc:
+                logger.critical(
+                    "CRITICAL: protective setup and emergency close failed for %s: %s",
+                    symbol, close_exc,
+                )
+            raise RuntimeError(
+                f"Protective order setup failed for {symbol}; emergency close was attempted: {exc}"
+            ) from exc
+
+    async def cancel_protective_orders(self, symbol: str, order_ids) -> None:
+        """Best-effort cleanup after exchange position is confirmed flat."""
+        errors = []
+        for order_id in order_ids:
+            if order_id is None:
+                continue
+            try:
+                await binance_futures_client.cancel_order(symbol, int(order_id))
+            except Exception as exc:
+                # A trigger may already have fired; reconciliation determines
+                # whether the order is still open.
+                errors.append(f"{order_id}: {exc}")
+        if errors:
+            logger.warning("Protective order cleanup needs reconciliation for %s: %s", symbol, "; ".join(errors))
+
     async def execute_order(self, order: Order) -> list:
         """风险验证、数量精度校验后，向 Futures Demo 提交订单。"""
         try:
