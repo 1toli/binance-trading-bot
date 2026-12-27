@@ -6,6 +6,8 @@ import pytest
 
 from importlib import import_module
 
+from src.config import settings
+
 engine_module = import_module('src.engines.trading_engine')
 
 
@@ -23,6 +25,8 @@ async def test_ai_confirmation_approves_only_matching_high_confidence_direction(
             "action": "LONG", "confidence": 0.85, "reason": "Trend confirmed"
         }),
     )
+    monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+    monkeypatch.setattr(engine_module, "_active_futures_client", lambda: engine_module.binance_futures_client)
     monkeypatch.setattr(engine_module, "ai_service", ai)
     candles = [[0, "100", "101", "99", "100", "10"] for _ in range(80)]
     monkeypatch.setattr(
@@ -76,6 +80,8 @@ async def test_ai_confirmation_fails_closed_when_ai_is_disabled(monkeypatch):
     engine._ai_decision_cache = {}
     engine._ai_decision_interval_seconds = 300
     engine._positions = {}
+    monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+    monkeypatch.setattr(engine_module, "_active_futures_client", lambda: engine_module.binance_futures_client)
     monkeypatch.setattr(
         engine_module,
         "ai_service",
