@@ -30,6 +30,14 @@ def _active_futures_client():
     """Select account stream and REST client from the configured environment."""
     return binance_futures_client if settings.BINANCE_TESTNET else binance_futures_live_client
 
+def _private_stream_url(listen_key: str) -> str:
+    """Build the environment-specific USD-M Futures private stream URL."""
+    base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
+    if settings.BINANCE_TESTNET:
+        return f"{base}/ws/{listen_key}"
+    # Live base already ends in /private/ws; append only the listenKey.
+    return f"{base}/{listen_key}"
+
 from src.logger import logger
 from src.features.technical import TechnicalFeatures
 from src.features.feature_store import feature_store
@@ -217,14 +225,7 @@ class DataEngine:
             reconcile_task = None
             try:
                 self.listen_key = await _active_futures_client().create_listen_key()
-                base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
-                if settings.BINANCE_TESTNET:
-                    # USD-M Futures Demo uses root + /ws/<listenKey>.
-                    url = f"{base.rstrip('/')}/ws/{self.listen_key}"
-                else:
-                    # Current USD-M routed private stream uses the listenKey in
-                    # the path: /private/ws/<listenKey> (not query parameters).
-                    url = f"{base}/ws/{self.listen_key}"
+                url = _private_stream_url(self.listen_key)
                 logger.info("Connecting to Binance USD-M Futures private user stream")
                 async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
                     self.private_ws = ws
