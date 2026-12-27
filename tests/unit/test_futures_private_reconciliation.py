@@ -8,10 +8,13 @@ from src.engines.data_engine import DataEngine
 
 data_engine_module = importlib.import_module('src.engines.data_engine')
 from src.services.binance_futures_client import binance_futures_client
+from src.config import settings
 
 
 @pytest.mark.asyncio
 async def test_rest_reconciliation_refreshes_account_and_open_orders(monkeypatch):
+    monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+    monkeypatch.setattr(data_engine_module, "_active_futures_client", lambda: binance_futures_client)
     engine = DataEngine()
     account = {
         "availableBalance": "87.5",
