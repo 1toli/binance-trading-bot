@@ -119,6 +119,9 @@ class Position:
     entry_time: datetime
     stop_loss: Optional[Decimal] = None
     take_profit: Optional[Decimal] = None
+    stop_loss_order_id: Optional[str] = None
+    take_profit_order_id: Optional[str] = None
+    protective_orders_ready: bool = False
 
 
 class TradingEngine:
@@ -926,7 +929,29 @@ class TradingEngine:
                     # 🆕 記錄訂單時間（冪等性）
                     self._recent_orders[symbol] = datetime.utcnow()
 
-                    # 記錄持倉
+                    stop_loss = executed_price * Decimal("0.98" if side == "LONG" else "1.02")
+                    take_profit = executed_price * Decimal("1.04" if side == "LONG" else "0.96")
+                    protective_ids = {}
+                    protective_ready = runtime_settings.dry_run
+                    if not runtime_settings.dry_run:
+                        try:
+                            protective_ids = await futures_order_executor.place_protective_orders(
+                                symbol=symbol,
+                                position_side=side,
+                                stop_loss=stop_loss,
+                                take_profit=take_profit,
+                                quantity=executed_quantity,
+                            )
+                            protective_ready = True
+                        except Exception as protection_error:
+                            # Keep the filled exposure visible for reconciliation;
+                            # never pretend it has exchange-side protection.
+                            logger.critical(
+                                "Position %s opened but protective orders are NOT confirmed: %s",
+                                symbol, protection_error,
+                            )
+
+                    # Record the filled position and exact exchange trigger IDs.
                     self._positions[symbol] = Position(
                         symbol=symbol,
                         side=side,
@@ -935,8 +960,11 @@ class TradingEngine:
                         current_price=executed_price,
                         unrealized_pnl=Decimal("0"),
                         entry_time=datetime.utcnow(),
-                        stop_loss=executed_price * Decimal("0.98" if side == "LONG" else "1.02"),
-                        take_profit=executed_price * Decimal("1.04" if side == "LONG" else "0.96")
+                        stop_loss=stop_loss,
+                        take_profit=take_profit,
+                        stop_loss_order_id=protective_ids.get("stop_loss_order_id"),
+                        take_profit_order_id=protective_ids.get("take_profit_order_id"),
+                        protective_orders_ready=protective_ready,
                     )
 
                     async with self._state_lock:
@@ -1046,6 +1074,11 @@ class TradingEngine:
                     position.current_price = Decimal(str(exit_price))
                     if remaining_quantity == 0:
                         del self._positions[symbol]
+                        if not runtime_settings.dry_run:
+                            await futures_order_executor.cancel_protective_orders(
+                                symbol,
+                                [position.stop_loss_order_id, position.take_profit_order_id],
+                            )
                         logger.info(
                             f"Closed position for {symbol}: {closed_quantity} @ {exit_price}, "
                             f"PnL {realized_pnl_pct:.2%}, Reason: {reason}"
