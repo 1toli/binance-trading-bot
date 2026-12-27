@@ -20,8 +20,13 @@ async def get_ai_trading_status(user: TokenData = RequireAuth):
     from src.services.runtime_settings import runtime_settings
 
     ai_ready = bool(ai_service._enabled and ai_service._client is not None)
+    demo_credentials_configured = bool(
+        (settings.BINANCE_DEMO_API_KEY or settings.BINANCE_API_KEY)
+        and (settings.BINANCE_DEMO_API_SECRET or settings.BINANCE_API_SECRET)
+    )
     demo_ready = bool(
         ai_ready
+        and demo_credentials_configured
         and runtime_settings.trading_enabled
         and not runtime_settings.dry_run
         and settings.BINANCE_TESTNET
@@ -33,6 +38,7 @@ async def get_ai_trading_status(user: TokenData = RequireAuth):
         "trading_enabled": runtime_settings.trading_enabled,
         "dry_run": runtime_settings.dry_run,
         "environment": "demo" if settings.BINANCE_TESTNET else "live",
+        "demo_credentials_configured": demo_credentials_configured,
         "demo_order_path_ready": demo_ready,
         "live_order_path_locked": True,
         "message": (
