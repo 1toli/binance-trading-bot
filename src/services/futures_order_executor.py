@@ -188,19 +188,31 @@ class FuturesOrderExecutor:
             ) from exc
 
     async def cancel_protective_orders(self, symbol: str, order_ids) -> None:
-        """Best-effort cleanup after exchange position is confirmed flat."""
-        errors = []
+        """Cancel sibling triggers and verify uncertain cancellation outcomes."""
+        unresolved = []
         for order_id in order_ids:
             if order_id is None:
                 continue
             try:
                 await binance_futures_client.cancel_order(symbol, int(order_id))
+                continue
             except Exception as exc:
-                # A trigger may already have fired; reconciliation determines
-                # whether the order is still open.
-                errors.append(f"{order_id}: {exc}")
-        if errors:
-            logger.warning("Protective order cleanup needs reconciliation for %s: %s", symbol, "; ".join(errors))
+                try:
+                    open_orders = await binance_futures_client.get_open_orders(symbol)
+                    still_open = any(
+                        int(item.get("orderId", -1)) == int(order_id)
+                        for item in open_orders
+                    )
+                except Exception as lookup_exc:
+                    unresolved.append(f"{order_id}: cancel={exc}; lookup={lookup_exc}")
+                    continue
+                if still_open:
+                    unresolved.append(f"{order_id}: still open after cancel error: {exc}")
+        if unresolved:
+            logger.critical(
+                "Protective sibling cancellation is unconfirmed for %s: %s",
+                symbol, "; ".join(unresolved),
+            )
 
     async def execute_order(self, order: Order) -> list:
         """风险验证、数量精度校验后，向 Futures Demo 提交订单。"""
