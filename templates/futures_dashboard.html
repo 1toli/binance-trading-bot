@@ -42,6 +42,12 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
 </section>
 <section class="panel"><h2>當前持倉</h2><div id="positions" class="empty">等待資料</div></section>
 <section class="panel"><h2>未完成訂單</h2><div id="orders" class="empty">等待資料</div></section>
+<section class="panel" id="liveAiAuthPanel">
+  <h2>AI 实盘交易授权</h2>
+  <div class="muted">授权代表允许 AI 自动买入、卖出和平仓；关闭可撤销。当前按钮只记录授权状态，真实下单仍保持安全锁定。</div>
+  <div id="liveAiAuthStatus" class="status">连接后读取授权状态</div>
+  <button id="liveAiAuthButton" class="secondary" type="button" disabled>连接后读取授权状态</button>
+</section>
 <section class="panel">
   <h2>AI 行情分析（只读）</h2>
   <div class="muted">分析 Binance USDT 永续合约已收盘 K 线，不会下单。</div>
@@ -106,6 +112,42 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
       $("status").textContent=e.message; $("status").className="status bad";
     }
   }
+  async function refreshLiveAuthorization() {
+    const status = $("liveAiAuthStatus"), button = $("liveAiAuthButton");
+    if (!key) { status.textContent = "请先连接具有 trading 权限的后台 API Key"; return; }
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/v1/settings/live-ai-authorization", {headers: {"X-API-Key": key}, cache: "no-store"});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || ("读取失败：" + response.status));
+      status.textContent = data.authorized ? "已授权（本次服务运行期间）· 真实下单仍锁定" : "未授权 · AI 实盘交易许可关闭";
+      status.className = "status " + (data.authorized ? "bad" : "");
+      button.textContent = data.authorized ? "撤销 AI 实盘授权" : "授权 AI 自动买入 / 卖出";
+      button.dataset.authorized = String(!!data.authorized);
+    } catch (e) { status.textContent = e.message; status.className = "status bad"; }
+    finally { button.disabled = false; }
+  }
+  $("liveAiAuthButton").addEventListener("click", async () => {
+    if (!key) return;
+    const wasAuthorized = $("liveAiAuthButton").dataset.authorized === "true";
+    const prompt = wasAuthorized ? "确定撤销 AI 实盘交易授权？" : "确认授权 AI 自动买入、卖出和平仓？合约交易可能造成快速亏损。此按钮目前只记录授权，不会解锁真实下单。";
+    if (!window.confirm(prompt)) return;
+    const button = $("liveAiAuthButton"); button.disabled = true;
+    try {
+      const response = await fetch("/api/v1/settings/live-ai-authorization", {
+        method: "PUT", headers: {"Content-Type": "application/json", "X-API-Key": key},
+        body: JSON.stringify({authorized: !wasAuthorized, confirmation: wasAuthorized ? "" : "ENABLE_LIVE_AI_TRADING"}),
+        cache: "no-store"
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || ("操作失败：" + response.status));
+      $("liveAiAuthStatus").textContent = data.message;
+      $("liveAiAuthStatus").className = "status " + (data.authorized ? "bad" : "ok");
+      button.dataset.authorized = String(!!data.authorized);
+      button.textContent = data.authorized ? "撤销 AI 实盘授权" : "授权 AI 自动买入 / 卖出";
+    } catch (e) { $("liveAiAuthStatus").textContent = e.message; $("liveAiAuthStatus").className = "status bad"; }
+    finally { button.disabled = false; }
+  });
   $("runAi").addEventListener("click",async()=>{
     const symbol=$("aiSymbol").value.trim().toUpperCase();
     const interval=$("aiInterval").value;
@@ -140,7 +182,7 @@ h2{font-size:16px;margin:0 0 8px}#updated{margin-top:10px}
     key=$("apiKey").value.trim();
     if (!key) { $("status").textContent="請先輸入 API Key"; $("status").className="status bad"; return; }
     if(timer) clearInterval(timer);
-    refresh(); timer=setInterval(refresh,5000);
+    refresh(); refreshLiveAuthorization(); timer=setInterval(refresh,5000);
   });
   $("disconnect").addEventListener("click",()=>{
     key=""; if(timer) clearInterval(timer); timer=null; $("apiKey").value="";
