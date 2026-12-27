@@ -188,6 +188,10 @@ app.include_router(strategy_router)
 from src.api.ai_routes import router as ai_router
 app.include_router(ai_router, prefix="/api/v1")
 
+# Read-only AI analysis of live USDⓈ-M Futures market data
+from src.api.ai_market_routes import router as ai_market_router
+app.include_router(ai_market_router, prefix="/api/v1")
+
 # 掛載通知系統路由
 from src.api.notification_routes import router as notification_router
 app.include_router(notification_router)
