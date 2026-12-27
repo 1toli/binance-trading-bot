@@ -134,3 +134,17 @@ async def test_ambiguous_stop_submission_is_looked_up_and_cancelled(
     assert lookup.await_count == 2
     cancel.assert_awaited_once_with("BTCUSDT", 601)
     emergency.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_verifies_order_remains_open_after_cancel_error(
+    demo_settings, monkeypatch, caplog
+):
+    cancel = AsyncMock(side_effect=RuntimeError("cancel timeout"))
+    lookup = AsyncMock(return_value=[{"orderId": 701, "status": "NEW"}])
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+    monkeypatch.setattr(binance_futures_client, "get_open_orders", lookup)
+
+    await FuturesOrderExecutor().cancel_protective_orders("BTCUSDT", [701])
+
+    assert "still open after cancel error" in caplog.text
