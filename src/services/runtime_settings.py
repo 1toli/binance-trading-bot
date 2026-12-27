@@ -221,6 +221,7 @@ class RuntimeSettings:
         """重置為初始化時讀取的配置預設值"""
         self._trading_enabled = settings.TRADING_ENABLED
         self._dry_run = self._default_dry_run
+        self._live_ai_authorized = False
         settings.DRY_RUN = self._default_dry_run
         logger.info("RuntimeSettings reset to defaults from config.py")
 
