@@ -90,6 +90,12 @@ class Settings(BaseSettings):
         return f"amqp://{self.RABBITMQ_USER}:{self.RABBITMQ_PASSWORD}@{self.RABBITMQ_HOST}:{self.RABBITMQ_PORT}/"
 
     # ==================== Binance API 配置 ====================
+    # Separate credentials: never fall back from Live to Demo or vice versa.
+    BINANCE_DEMO_API_KEY: Optional[str] = None
+    BINANCE_DEMO_API_SECRET: Optional[str] = None
+    BINANCE_LIVE_API_KEY: Optional[str] = None
+    BINANCE_LIVE_API_SECRET: Optional[str] = None
+    # Legacy credentials are accepted only as a Demo compatibility fallback.
     BINANCE_API_KEY: Optional[str] = None
     BINANCE_API_SECRET: Optional[str] = None
     # Legacy shared switch: for USDⓈ-M Futures, True selects Binance Demo
