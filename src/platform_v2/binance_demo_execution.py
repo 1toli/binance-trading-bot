@@ -140,12 +140,13 @@ class BinanceFuturesDemoExecution:
             "newClientOrderId": client_order_id, "newOrderRespType": "RESULT",
         }, signed=True)
 
-    async def reconcile_account(self) -> dict[str, Any]:
+    async def reconcile_account(self, symbol: str | None = None) -> dict[str, Any]:
         account = await self._request("GET", "/fapi/v2/account", signed=True)
         orders = await self._request("GET", "/fapi/v1/openOrders", signed=True)
         start_ms = int((datetime.now(timezone.utc).timestamp() - 60) * 1000)
-        recent = await self._request("GET", "/fapi/v1/allOrders",
-                                     {"startTime": start_ms, "limit": 100}, signed=True)
+        recent = (await self._request("GET", "/fapi/v1/allOrders",
+                                     {"symbol": symbol.upper(), "startTime": start_ms, "limit": 100}, signed=True)
+                  if symbol else [])
         day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         income = await self._request("GET", "/fapi/v1/income",
                                      {"startTime": int(day_start.timestamp() * 1000), "limit": 1000}, signed=True)
