@@ -39,8 +39,8 @@
 - src/platform_v2/binance_demo_risk_context.py：Demo 账户/仓位/日内损益/近一分钟订单数风险上下文
 - src/platform_v2/audit.py：SQLite 审计记录及敏感字段递归脱敏
 - src/platform_v2/orchestrator.py：分析、风控、幂等提交和异常审计编排
-- src/platform_v2/runtime.py：paper-only 依赖组装
-- src/platform_v2/web.py + templates/mobile_v2/index.html：带 Bearer 密码保护的手机纸面交易后台
+- src/platform_v2/runtime.py：隔离的 paper / Futures Demo 依赖组装
+- src/platform_v2/web.py + templates/mobile_v2/index.html：Bearer 密码保护的手机后台，Demo 独立授权/撤销和分析执行入口
 - 后续 API/UI：src/api/v2/、templates/mobile_v2/
 
 ## 交付阶段
@@ -53,7 +53,7 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前 WebSocket 流适配器已建立，但尚未接入统一行情快照与重连后补数流程；另未完成持久化订单状态机、完整保护止损/止盈流程、Demo 模式手机端切换和部署验证；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前已增加独立 Futures Demo runtime、Demo 状态/分析执行 API，以及手机端授权与撤销按钮。Demo 默认关闭；只有服务器设置 V2_DEMO_ENABLED=true 并配置 BINANCE_FUTURES_DEMO_API_KEY / BINANCE_FUTURES_DEMO_API_SECRET 后才会初始化；用户仍须在手机后台明确点击授权，默认 user_authorized=false。V2_DEMO_LEVERAGE 必须与交易所该交易对实际杠杆一致，且当前风险上下文仅支持单向持仓、逐仓和单资产保证金。当前仍未完成：Demo 端到端真实订单验证、持久化订单生命周期/部分成交和断线未知订单恢复、自动止损止盈保护单、CLOSE 自动退出工作流、WebSocket 行情流接入与重连补数、后台部署验收及主网执行。当前不能用于实盘。
 
 
 ## Paper 模式启动
@@ -64,3 +64,17 @@ uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
 ```
 
 手机打开服务地址后输入 `V2_DASHBOARD_TOKEN`。该入口只会创建 paper runtime，代码不接受 Binance 下单密钥，也不会发送真实订单。部署时必须通过 HTTPS 访问并保护环境变量。
+
+
+## Futures Demo（仅测试环境）
+默认保持关闭。服务器管理员明确配置以下环境变量后，才会创建 Demo runtime：
+
+- `V2_DEMO_ENABLED=true`
+- `BINANCE_FUTURES_DEMO_API_KEY`
+- `BINANCE_FUTURES_DEMO_API_SECRET`
+- `V2_DEMO_LEVERAGE=1`（必须与 Demo 账户该交易对实际杠杆一致）
+- 同时仍需 `ANTHROPIC_API_KEY`、`V2_DASHBOARD_TOKEN` 和风险参数
+
+密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo runtime 的交易所 URL 固定为 Binance Futures Demo 域名，不能通过配置切换到主网。
+
+启动后，在手机控制台先读取 Demo 状态，再点击“授权 AI 在 Demo 自动下单”。授权状态默认关闭，撤销授权会阻止新的 AI 评估/开仓请求，但不会自动平掉已有仓位；已有仓位仍需单独管理。Demo 目前仍处于集成开发阶段，未经订单生命周期、保护单和恢复测试，不得当作可持续运行的自动交易服务。
