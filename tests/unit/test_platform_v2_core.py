@@ -1,0 +1,101 @@
+from datetime import datetime, timezone, timedelta
+from decimal import Decimal
+
+from src.platform_v2.contracts import (
+    AIDecision, Candle, MarketSnapshot, RiskLimits, StrategyEvidence, TradeAction,
+)
+from src.platform_v2.decision import DecisionRejected, require_consensus, validate_ai_payload
+from src.platform_v2.risk import RiskContext, RiskGate
+
+
+def fixture_objects():
+    now = datetime.now(timezone.utc)
+    candle = Candle(
+        symbol="BTCUSDT", interval="5m",
+        open_time=now - timedelta(minutes=5), close_time=now,
+        open=Decimal("100"), high=Decimal("105"), low=Decimal("99"),
+        close=Decimal("104"), volume=Decimal("10"), closed=True,
+    )
+    snapshot = MarketSnapshot(
+        symbol="BTCUSDT", observed_at=now, candles={"5m": (candle,)},
+        mark_price=Decimal("104"), source="unit-test",
+    )
+    strategy = StrategyEvidence(TradeAction.LONG, Decimal("0.8"), ("trend",))
+    ai = AIDecision(TradeAction.LONG, Decimal("0.9"), "trend confirmed", "test-model")
+    context = RiskContext(
+        now=now, current_position_notional=Decimal("0"),
+        proposed_notional=Decimal("100"), daily_realized_pnl=Decimal("0"),
+        leverage=Decimal("2"), open_order_count_last_minute=0,
+        trading_enabled=True, user_authorized=True,
+        exchange_connected=True, account_reconciled=True,
+    )
+    limits = RiskLimits(
+        max_position_notional=Decimal("500"), max_daily_loss=Decimal("50"),
+        max_leverage=Decimal("5"),
+    )
+    return snapshot, strategy, ai, context, limits
+
+
+def test_ai_payload_is_validated_and_normalized():
+    decision = validate_ai_payload(
+        {"action": "long", "confidence": "0.91", "reason": "aligned"},
+        "unit-model",
+    )
+    assert decision.action == TradeAction.LONG
+    assert decision.confidence == Decimal("0.91")
+
+
+def test_ai_payload_rejects_out_of_range_confidence():
+    try:
+        validate_ai_payload(
+            {"action": "LONG", "confidence": "1.5", "reason": "bad"},
+            "unit-model",
+        )
+    except DecisionRejected:
+        pass
+    else:
+        raise AssertionError("Invalid confidence must be rejected")
+
+
+def test_consensus_requires_matching_actions_and_thresholds():
+    _, strategy, ai, _, limits = fixture_objects()
+    assert require_consensus(
+        strategy, ai,
+        min_ai_confidence=limits.min_ai_confidence,
+        min_strategy_confidence=limits.min_strategy_confidence,
+    ) == TradeAction.LONG
+    opposite = AIDecision(TradeAction.SHORT, Decimal("0.99"), "opposite", "unit-model")
+    assert require_consensus(
+        strategy, opposite,
+        min_ai_confidence=limits.min_ai_confidence,
+        min_strategy_confidence=limits.min_strategy_confidence,
+    ) == TradeAction.HOLD
+
+
+def test_risk_gate_approves_only_with_all_gates_clear():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    result = RiskGate(limits).evaluate(snapshot, strategy, ai, context)
+    assert result.approved is True
+    assert result.action == TradeAction.LONG
+    assert result.allowed_notional == Decimal("100")
+
+
+def test_risk_gate_rejects_stale_data_and_unreconciled_account():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    stale = MarketSnapshot(
+        symbol=snapshot.symbol,
+        observed_at=context.now - timedelta(seconds=60),
+        candles=snapshot.candles, mark_price=snapshot.mark_price, source=snapshot.source,
+    )
+    gate = RiskGate(limits)
+    assert not gate.evaluate(stale, strategy, ai, context).approved
+    bad_context = RiskContext(**{**context.__dict__, "account_reconciled": False})
+    assert not gate.evaluate(snapshot, strategy, ai, bad_context).approved
+
+
+def test_risk_gate_caps_position_notional():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    context = RiskContext(**{**context.__dict__, "current_position_notional": Decimal("450")})
+    result = RiskGate(limits).evaluate(snapshot, strategy, ai, context)
+    assert result.approved
+    assert result.allowed_notional == Decimal("50")
