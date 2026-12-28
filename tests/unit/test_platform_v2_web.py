@@ -67,6 +67,7 @@ def test_env_flag_rejects_ambiguous_values(monkeypatch):
 def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypatch):
     class RiskContext:
         user_authorized = False
+        leverage = Decimal("1")
 
     async def noop(*args, **kwargs):
         return None
