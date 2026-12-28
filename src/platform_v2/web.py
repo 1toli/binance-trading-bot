@@ -99,6 +99,9 @@ def create_app() -> FastAPI:
                     trading_enabled=True,
                     user_authorized=False,
                     audit_path=os.getenv("V2_DEMO_AUDIT_PATH", "data/platform_v2_demo_audit.sqlite3"),
+                    symbols=tuple(x.strip().upper() for x in os.getenv("V2_DEMO_SYMBOLS", "BTCUSDT").split(",") if x.strip()),
+                    proposed_notional=Decimal(os.getenv("V2_DEMO_ORDER_NOTIONAL", "25")),
+                    scan_interval_seconds=int(os.getenv("V2_DEMO_SCAN_INTERVAL_SECONDS", "60")),
                 )
             app.state.runtime = runtime
             app.state.demo_runtime = demo_runtime
@@ -141,7 +144,7 @@ def create_app() -> FastAPI:
         return {"mode": "FUTURES_DEMO", "enabled": True,
                 "authorized": runtime.risk_context.user_authorized,
                 "tradable": bool(account.get("canTrade")) and account.get("reconciled") is True,
-                "account": account}
+                "automation": runtime.automation.status(), "account": account}
 
     @app.post("/api/v2/demo/authorize", dependencies=[Depends(_authorized)])
     async def demo_authorize(payload: DemoAuthorizationRequest, request: Request) -> dict[str, Any]:
@@ -149,6 +152,10 @@ def create_app() -> FastAPI:
         if runtime is None:
             raise HTTPException(status_code=409, detail="Futures Demo is disabled on the server")
         runtime.risk_context.user_authorized = payload.authorized
+        if payload.authorized:
+            await runtime.automation.start()
+        else:
+            await runtime.automation.stop()
         await runtime.audit.record("demo_user_authorization_changed", {
             "authorized": payload.authorized,
         })
@@ -162,6 +169,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="Futures Demo automation is disabled")
         if not runtime.risk_context.user_authorized:
             raise HTTPException(status_code=403, detail="Explicit Futures Demo authorization is required")
+        if runtime.automation.running:
+            raise HTTPException(status_code=409, detail="Autonomous Demo loop is running; manual duplicate evaluation is disabled")
         return await runtime.orchestrator.evaluate_and_execute(
             symbol=payload.symbol, proposed_notional=payload.proposed_notional,
         )
