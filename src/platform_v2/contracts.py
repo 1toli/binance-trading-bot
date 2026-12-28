@@ -72,8 +72,8 @@ class StrategyEvidence:
     rationale: str = ""
 
     def validate(self) -> None:
-        if not Decimal("0") <= self.confidence <= Decimal("1"):
-            raise ValueError("Strategy confidence must be between 0 and 1")
+        if not self.confidence.is_finite() or not Decimal("0") <= self.confidence <= Decimal("1"):
+            raise ValueError("Strategy confidence must be a finite value between 0 and 1")
         if self.action in {TradeAction.CLOSE}:
             raise ValueError("Strategy evidence cannot issue a close command")
 
@@ -87,8 +87,8 @@ class AIDecision:
     input_fingerprint: str = ""
 
     def validate(self) -> None:
-        if not Decimal("0") <= self.confidence <= Decimal("1"):
-            raise ValueError("AI confidence must be between 0 and 1")
+        if not self.confidence.is_finite() or not Decimal("0") <= self.confidence <= Decimal("1"):
+            raise ValueError("AI confidence must be a finite value between 0 and 1")
         if not self.rationale.strip() or not self.model.strip():
             raise ValueError("AI rationale and model are required")
         if self.created_at.tzinfo is None:
@@ -112,7 +112,7 @@ class RiskLimits:
             raise ValueError("Risk limits must be positive and leverage at least one")
         if self.max_orders_per_minute < 1 or self.max_snapshot_age_seconds < 1:
             raise ValueError("Rate and freshness limits must be positive")
-        if not Decimal("0") <= self.min_ai_confidence <= Decimal("1"):
+        if not self.min_ai_confidence.is_finite() or not Decimal("0") <= self.min_ai_confidence <= Decimal("1"):
             raise ValueError("Invalid AI confidence threshold")
-        if not Decimal("0") <= self.min_strategy_confidence <= Decimal("1"):
+        if not self.min_strategy_confidence.is_finite() or not Decimal("0") <= self.min_strategy_confidence <= Decimal("1"):
             raise ValueError("Invalid strategy confidence threshold")
