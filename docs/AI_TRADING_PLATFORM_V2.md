@@ -32,7 +32,9 @@
 - src/platform_v2/binance_market_data.py：Binance USD-M 公共 REST 行情快照适配器（测试网/主网行情域名）
 - src/platform_v2/strategy.py：闭合 K 线多周期 EMA 趋势策略
 - src/platform_v2/anthropic_analyst.py：Anthropic 结构化分析适配器
-- src/platform_v2/paper_execution.py：本地纸面合约执行器（幂等、加仓、reduce-only 减仓）
+- src/platform_v2/paper_execution.py：本地纸面合约执行器（幂等、加仓、reduce-only 减仓、日内已实现盈亏）
+- src/platform_v2/paper_risk_context.py：纸面账户风险上下文提供器
+- src/platform_v2/audit.py：SQLite 审计记录及敏感字段递归脱敏
 - src/platform_v2/orchestrator.py：分析、风控、幂等提交和异常审计编排
 - 后续 API/UI：src/api/v2/、templates/mobile_v2/
 
