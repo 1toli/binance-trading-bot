@@ -113,6 +113,13 @@ def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypa
         assert blocked.status_code == 403
         assert client.post("/api/v2/demo/authorize", headers=headers,
                            json={"authorized": True}).json()["authorized"] is True
-        assert client.get("/api/v2/demo/status", headers=headers).json()["authorized"] is True
+        authorized_status = client.get("/api/v2/demo/status", headers=headers).json()
+        assert authorized_status["authorized"] is True
+        assert authorized_status["automation"]["running"] is True
+        duplicate = client.post("/api/v2/demo/evaluate", headers=headers,
+                                json={"symbol": "BTCUSDT", "proposed_notional": "20"})
+        assert duplicate.status_code == 409
         assert client.post("/api/v2/demo/authorize", headers=headers,
                            json={"authorized": False}).json()["authorized"] is False
+        stopped_status = client.get("/api/v2/demo/status", headers=headers).json()
+        assert stopped_status["automation"]["running"] is False
