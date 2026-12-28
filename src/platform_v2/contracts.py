@@ -32,8 +32,11 @@ class Candle:
             raise ValueError("Candle timestamps must be timezone-aware")
         if self.close_time < self.open_time:
             raise ValueError("Candle close_time precedes open_time")
-        if min(self.open, self.high, self.low, self.close, self.volume) < 0:
-            raise ValueError("Candle values cannot be negative")
+        values = (self.open, self.high, self.low, self.close, self.volume)
+        if any(not isinstance(v, Decimal) or not v.is_finite() for v in values):
+            raise ValueError("Candle values must be finite decimals")
+        if min(self.open, self.high, self.low, self.close) <= 0 or self.volume < 0:
+            raise ValueError("Candle prices must be positive and volume non-negative")
         if self.high < max(self.open, self.close, self.low):
             raise ValueError("Candle high is inconsistent")
         if self.low > min(self.open, self.close, self.high):
@@ -51,8 +54,8 @@ class MarketSnapshot:
     def validate(self) -> None:
         if not self.symbol or not self.source or self.observed_at.tzinfo is None:
             raise ValueError("Snapshot identity and timezone-aware timestamp required")
-        if self.mark_price <= 0 or not self.candles:
-            raise ValueError("Snapshot requires positive mark price and candles")
+        if not isinstance(self.mark_price, Decimal) or not self.mark_price.is_finite() or self.mark_price <= 0 or not self.candles:
+            raise ValueError("Snapshot requires finite positive mark price and candles")
         for interval, rows in self.candles.items():
             if not rows:
                 raise ValueError(f"No candles supplied for {interval}")
@@ -102,6 +105,9 @@ class RiskLimits:
     min_strategy_confidence: Decimal = Decimal("0.60")
 
     def validate(self) -> None:
+        numeric_limits = (self.max_position_notional, self.max_daily_loss, self.max_leverage)
+        if any(not isinstance(v, Decimal) or not v.is_finite() for v in numeric_limits):
+            raise ValueError("Risk limits must be finite decimals")
         if self.max_position_notional <= 0 or self.max_daily_loss <= 0 or self.max_leverage < 1:
             raise ValueError("Risk limits must be positive and leverage at least one")
         if self.max_orders_per_minute < 1 or self.max_snapshot_age_seconds < 1:
