@@ -160,6 +160,8 @@ def create_app() -> FastAPI:
         runtime: DemoRuntime | None = request.app.state.demo_runtime
         if runtime is None:
             raise HTTPException(status_code=409, detail="Futures Demo automation is disabled")
+        if not runtime.risk_context.user_authorized:
+            raise HTTPException(status_code=403, detail="Explicit Futures Demo authorization is required")
         return await runtime.orchestrator.evaluate_and_execute(
             symbol=payload.symbol, proposed_notional=payload.proposed_notional,
         )
