@@ -109,40 +109,29 @@ class RuntimeSettings:
                 return True
 
     async def set_dry_run(self, value: bool, changed_by: str = "api") -> bool:
-        """
-        設定模擬模式
+        """Set simulation mode without racing the final order submission."""
+        changed = False
+        async with self._entry_execution_lock:
+            async with self._lock:
+                if self._dry_run == value:
+                    settings.DRY_RUN = value
+                    logger.debug("dry_run already set to %s, no change needed", value)
+                    return True
 
-        Args:
-            value: 新的值
-            changed_by: 變更來源
-
-        Returns:
-            是否成功修改
-        """
-        async with self._lock:
-            if self._dry_run == value:
+                old_value = self._dry_run
+                self._dry_run = value
                 settings.DRY_RUN = value
-                logger.debug(f"dry_run already set to {value}, no change needed")
-                return True
+                self._record_change("dry_run", old_value, value, changed_by)
+                logger.warning(
+                    "DRY_RUN changed: %s -> %s (by %s)",
+                    old_value, value, changed_by,
+                )
+                changed = True
 
-            old_value = self._dry_run
-            self._dry_run = value
-            # Keep static safety checks in the risk manager and Futures client
-            # synchronized with the authenticated runtime setting API.
-            settings.DRY_RUN = value
-
-            # 記錄變更
-            self._record_change("dry_run", old_value, value, changed_by)
-
-            logger.warning(
-                f"DRY_RUN changed: {old_value} -> {value} "
-                f"(by {changed_by})"
-            )
-
-            # 觸發回調
+        # Run callbacks after releasing the entry lock to avoid callback deadlocks.
+        if changed:
             await self._trigger_callbacks("dry_run", value)
-
-            return True
+        return True
 
     @property
     def live_ai_authorized(self) -> bool:
