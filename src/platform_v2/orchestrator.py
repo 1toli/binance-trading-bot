@@ -41,7 +41,7 @@ class TradingOrchestrator:
             evidence.validate()
             decision = await self.ai.analyze(snapshot, evidence)
             decision.validate()
-            context = await self.risk_context.build(symbol, str(proposed_notional))
+            context = await self.risk_context.build(snapshot, str(proposed_notional))
             result = self.risk_gate.evaluate(snapshot, evidence, decision, context)
             await self.audit.record("risk_evaluated", {
                 "symbol": symbol, "action": result.action.value,
