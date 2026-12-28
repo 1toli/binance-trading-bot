@@ -21,7 +21,8 @@ class BinanceDemoRiskContextProvider:
         snapshot.validate()
         account = await self.execution.reconcile_account(symbol=snapshot.symbol)
         if (not account.get("reconciled") or not account.get("canTrade")
-                or account.get("dualSidePosition", True)):
+                or account.get("dualSidePosition", True)
+                or account.get("multiAssetsMargin", True)):
             raise RuntimeError("Futures Demo account is unavailable or not tradable")
         symbol_settings = next((p for p in account["positionSettings"]
                                 if p["symbol"] == snapshot.symbol), None)
