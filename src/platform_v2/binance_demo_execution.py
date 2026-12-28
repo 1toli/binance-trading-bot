@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN
 from typing import Any
 from urllib.parse import urlencode
@@ -142,6 +143,14 @@ class BinanceFuturesDemoExecution:
     async def reconcile_account(self) -> dict[str, Any]:
         account = await self._request("GET", "/fapi/v2/account", signed=True)
         orders = await self._request("GET", "/fapi/v1/openOrders", signed=True)
+        start_ms = int((datetime.now(timezone.utc).timestamp() - 60) * 1000)
+        recent = await self._request("GET", "/fapi/v1/allOrders",
+                                     {"startTime": start_ms, "limit": 100}, signed=True)
+        day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        income = await self._request("GET", "/fapi/v1/income",
+                                     {"startTime": int(day_start.timestamp() * 1000), "limit": 1000}, signed=True)
+        daily_pnl = sum((Decimal(x.get("income", "0")) for x in income
+                         if x.get("incomeType") in {"REALIZED_PNL", "COMMISSION", "FUNDING_FEE"}), Decimal("0"))
         return {
             "mode": "FUTURES_DEMO",
             "reconciled": True,
@@ -150,7 +159,7 @@ class BinanceFuturesDemoExecution:
             "totalWalletBalance": account.get("totalWalletBalance", "0"),
             "positions": [p for p in account.get("positions", [])
                           if Decimal(p.get("positionAmt", "0")) != 0],
-            "openOrders": orders,
+            "openOrders": orders,\n            "recentOrderCount": len(recent),\n            "dailyRealizedPnl": str(daily_pnl),
         }
 
     async def close(self) -> None:
