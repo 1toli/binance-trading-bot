@@ -51,7 +51,7 @@ class RiskGate:
             "daily_realized_pnl": context.daily_realized_pnl,
             "leverage": context.leverage,
         }
-        if any(not isinstance(v, Decimal) or not v.is_finite() for v in numeric.values()):
+        if context.available_balance is not None:\n            numeric["available_balance"] = context.available_balance\n        if any(not isinstance(v, Decimal) or not v.is_finite() for v in numeric.values()):
             return reject("Risk context contains a non-finite or invalid decimal")
         if context.open_order_count_last_minute < 0:
             return reject("Open order count cannot be negative")
