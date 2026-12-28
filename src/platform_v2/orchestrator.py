@@ -82,10 +82,6 @@ class TradingOrchestrator:
                             take_profit_pct=self.take_profit_pct,
                             client_order_id_prefix=prefix,
                         )
-                        await self.audit.record("protection_verified", {
-                            "symbol": symbol, "client_order_id_prefix": prefix,
-                            "verified": bool(protection_result.get("verified")),
-                        })
                     except Exception as protection_error:
                         await self.audit.record("protection_failed", {
                             "symbol": symbol, "client_order_id_prefix": prefix,
@@ -95,6 +91,10 @@ class TradingOrchestrator:
                                 "action": result.action.value,
                                 "client_order_id": client_order_id,
                                 "reason": "Entry may be open but both protective orders were not verified; inspect Demo account immediately"}
+                    await self.audit.record("protection_verified", {
+                        "symbol": symbol, "client_order_id_prefix": prefix,
+                        "verified": bool(protection_result.get("verified")),
+                    })
                 else:
                     return {"status": "entry_pending_reconcile_required",
                             "client_order_id": client_order_id,
