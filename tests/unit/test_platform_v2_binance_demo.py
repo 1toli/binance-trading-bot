@@ -170,6 +170,7 @@ async def test_demo_protection_maintenance_repairs_position_missing_protection()
     adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
     async def reconcile(symbol=None):
         return {
+            "dualSidePosition": False,
             "positions": [{"symbol": "BTCUSDT", "positionAmt": "0.01", "entryPrice": "100"}],
             "openAlgoOrders": [],
         }
