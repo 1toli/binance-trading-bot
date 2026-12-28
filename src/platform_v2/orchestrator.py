@@ -35,6 +35,8 @@ class TradingOrchestrator:
         try:
             snapshot = await self.market.snapshot(symbol, self.intervals)
             snapshot.validate()
+            if snapshot.symbol.upper() != symbol.upper():
+                raise ValueError("Market snapshot symbol does not match request")
             evidence = await self.strategy.evaluate(snapshot)
             evidence.validate()
             decision = await self.ai.analyze(snapshot, evidence)
