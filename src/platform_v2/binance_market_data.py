@@ -9,7 +9,7 @@ from .contracts import Candle, MarketSnapshot
 class BinanceUsdMFuturesMarketData:
     def __init__(self, *, testnet: bool = True, timeout_seconds: int = 8,
                  session: aiohttp.ClientSession | None = None):
-        self.base_url = ("https://testnet.binancefuture.com" if testnet
+        self.base_url = ("https://demo-fapi.binance.com" if testnet
                          else "https://fapi.binance.com")
         self.timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._session = session
