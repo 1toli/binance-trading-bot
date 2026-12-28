@@ -23,6 +23,15 @@ class BinanceDemoRiskContextProvider:
         if (not account.get("reconciled") or not account.get("canTrade")
                 or account.get("dualSidePosition", True)):
             raise RuntimeError("Futures Demo account is unavailable or not tradable")
+        symbol_settings = next((p for p in account["positionSettings"]
+                                if p["symbol"] == snapshot.symbol), None)
+        if symbol_settings is None:
+            raise RuntimeError("Exchange did not return settings for this symbol")
+        exchange_leverage = Decimal(symbol_settings["leverage"])
+        if exchange_leverage != self.leverage:
+            raise RuntimeError("Configured leverage does not match Binance Futures Demo leverage")
+        if symbol_settings.get("marginType") != "isolated":
+            raise RuntimeError("Only isolated margin is supported by this V2 risk context")
         current_notional = Decimal("0")
         for position in account["positions"]:
             if position["symbol"] == snapshot.symbol:
