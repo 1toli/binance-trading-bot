@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import time
 from datetime import datetime, timezone
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from typing import Any
 from urllib.parse import urlencode
 import aiohttp
@@ -68,10 +68,14 @@ class BinanceFuturesDemoExecution:
             if not lot:
                 raise BinanceDemoExecutionError("Exchange did not provide a market lot-size filter")
             min_notional = filters.get("MIN_NOTIONAL", {}).get("notional", "0")
+            price_filter = filters.get("PRICE_FILTER")
+            if not price_filter:
+                raise BinanceDemoExecutionError("Exchange did not provide a price filter")
             self._filters[key] = {
                 "step_size": Decimal(lot["stepSize"]),
                 "min_qty": Decimal(lot["minQty"]),
                 "min_notional": Decimal(min_notional),
+                "tick_size": Decimal(price_filter["tickSize"]),
             }
         return self._filters[key]
 
@@ -145,6 +149,8 @@ class BinanceFuturesDemoExecution:
     async def reconcile_account(self, symbol: str | None = None) -> dict[str, Any]:
         account = await self._request("GET", "/fapi/v2/account", signed=True)
         orders = await self._request("GET", "/fapi/v1/openOrders", signed=True)
+        algo_orders = await self._request("GET", "/fapi/v1/openAlgoOrders",
+                                          {"symbol": symbol.upper()} if symbol else {}, signed=True)
         position_mode = await self._request("GET", "/fapi/v1/positionSide/dual", signed=True)
         start_ms = int((datetime.now(timezone.utc).timestamp() - 60) * 1000)
         recent = (await self._request("GET", "/fapi/v1/allOrders",
@@ -171,9 +177,135 @@ class BinanceFuturesDemoExecution:
                           if Decimal(p.get("positionAmt", "0")) != 0],
             "positionSettings": account.get("positions", []),
             "openOrders": orders,
+            "openAlgoOrders": algo_orders,
             "recentOrderCount": len(recent),
             "dailyRealizedPnl": str(daily_pnl),
         }
+
+
+    async def open_algo_orders(self, symbol: str) -> list[dict[str, Any]]:
+        result = await self._request("GET", "/fapi/v1/openAlgoOrders",
+                                     {"symbol": symbol.upper()}, signed=True)
+        if not isinstance(result, list):
+            raise BinanceDemoExecutionError("Unexpected open algo-order response")
+        return result
+
+    async def _cancel_algo_order(self, symbol: str, client_algo_id: str) -> dict[str, Any]:
+        result = await self._request("DELETE", "/fapi/v1/algoOrder", {
+            "symbol": symbol.upper(), "clientAlgoId": client_algo_id,
+        }, signed=True)
+        if not isinstance(result, dict) or result.get("code") is not None:
+            raise BinanceDemoExecutionError("Could not confirm protective algo-order cancellation")
+        return result
+
+    async def _cancel_v2_protection_if_flat(self, symbol: str) -> None:
+        account = await self.reconcile_account(symbol=symbol)
+        position = next((p for p in account["positions"]
+                         if p["symbol"] == symbol.upper() and Decimal(p["positionAmt"]) != 0), None)
+        if position is not None:
+            return
+        for order in account.get("openAlgoOrders", []):
+            client_id = str(order.get("clientAlgoId", ""))
+            if client_id.startswith("v2p_"):
+                await self._cancel_algo_order(symbol, client_id)
+
+    async def protect_position(self, *, symbol: str, stop_loss_pct: Decimal,
+                               take_profit_pct: Decimal,
+                               client_order_id_prefix: str) -> dict[str, Any]:
+        """Attach and verify close-all stop and take-profit algo orders to a real position."""
+        if (not stop_loss_pct.is_finite() or not take_profit_pct.is_finite()
+                or stop_loss_pct <= 0 or take_profit_pct <= 0
+                or stop_loss_pct >= 1 or take_profit_pct >= 1):
+            raise ValueError("Protection percentages must be finite and between zero and one")
+        if not client_order_id_prefix or len(client_order_id_prefix) > 32:
+            raise ValueError("Protection client id prefix must contain 1 to 32 characters")
+        if not all(ch.isalnum() or ch in "_-" for ch in client_order_id_prefix):
+            raise ValueError("Protection client id prefix contains invalid characters")
+
+        account = await self.reconcile_account(symbol=symbol)
+        if account.get("dualSidePosition", True):
+            raise BinanceDemoExecutionError("Protection orders require one-way position mode")
+        position = next((p for p in account["positions"]
+                         if p["symbol"] == symbol.upper() and Decimal(p["positionAmt"]) != 0), None)
+        if position is None:
+            raise BinanceDemoExecutionError("No reconciled position exists to protect")
+        amount = Decimal(position["positionAmt"])
+        entry = Decimal(position.get("entryPrice", "0"))
+        if not entry.is_finite() or entry <= 0:
+            raise BinanceDemoExecutionError("Exchange position entry price is invalid")
+        filters = await self._symbol_filters(symbol)
+        tick = filters["tick_size"]
+        if not tick.is_finite() or tick <= 0:
+            raise BinanceDemoExecutionError("Exchange price tick size is invalid")
+
+        is_long = amount > 0
+        side = "SELL" if is_long else "BUY"
+        if is_long:
+            stop_raw = entry * (Decimal("1") - stop_loss_pct)
+            take_raw = entry * (Decimal("1") + take_profit_pct)
+            stop_price = (stop_raw / tick).to_integral_value(rounding=ROUND_DOWN) * tick
+            take_price = (take_raw / tick).to_integral_value(rounding=ROUND_UP) * tick
+        else:
+            stop_raw = entry * (Decimal("1") + stop_loss_pct)
+            take_raw = entry * (Decimal("1") - take_profit_pct)
+            stop_price = (stop_raw / tick).to_integral_value(rounding=ROUND_UP) * tick
+            take_price = (take_raw / tick).to_integral_value(rounding=ROUND_DOWN) * tick
+        if stop_price <= 0 or take_price <= 0:
+            raise BinanceDemoExecutionError("Calculated protection trigger price is invalid")
+
+        stop_id = client_order_id_prefix + "_sl"
+        take_id = client_order_id_prefix + "_tp"
+        open_orders = await self.open_algo_orders(symbol)
+        by_client_id = {str(o.get("clientAlgoId")): o for o in open_orders}
+        existing_stop = by_client_id.get(stop_id)
+        existing_take = by_client_id.get(take_id)
+        if existing_stop and existing_take:
+            if existing_stop.get("algoStatus") != "NEW" or existing_take.get("algoStatus") != "NEW":
+                raise BinanceDemoExecutionError("Existing protection pair is not fully active")
+            return {"verified": True, "stop_loss": existing_stop, "take_profit": existing_take}
+
+        created: list[str] = []
+        try:
+            if not existing_stop:
+                stop_result = await self._request("POST", "/fapi/v1/algoOrder", {
+                    "algoType": "CONDITIONAL", "symbol": symbol.upper(), "side": side,
+                    "type": "STOP_MARKET", "triggerPrice": format(stop_price, "f"),
+                    "workingType": "MARK_PRICE", "closePosition": "true",
+                    "priceProtect": "true", "clientAlgoId": stop_id,
+                    "newOrderRespType": "RESULT",
+                }, signed=True)
+                if not isinstance(stop_result, dict) or stop_result.get("algoStatus") != "NEW":
+                    raise BinanceDemoExecutionError("Stop-loss algo order was not confirmed active")
+                created.append(stop_id)
+                existing_stop = stop_result
+            if not existing_take:
+                take_result = await self._request("POST", "/fapi/v1/algoOrder", {
+                    "algoType": "CONDITIONAL", "symbol": symbol.upper(), "side": side,
+                    "type": "TAKE_PROFIT_MARKET", "triggerPrice": format(take_price, "f"),
+                    "workingType": "MARK_PRICE", "closePosition": "true",
+                    "priceProtect": "true", "clientAlgoId": take_id,
+                    "newOrderRespType": "RESULT",
+                }, signed=True)
+                if not isinstance(take_result, dict) or take_result.get("algoStatus") != "NEW":
+                    raise BinanceDemoExecutionError("Take-profit algo order was not confirmed active")
+                created.append(take_id)
+                existing_take = take_result
+        except Exception as exc:
+            cleanup_ok = True
+            for client_id in reversed(created):
+                try:
+                    await self._cancel_algo_order(symbol, client_id)
+                except Exception:
+                    cleanup_ok = False
+            if not cleanup_ok:
+                raise BinanceDemoExecutionError(
+                    "Protection pair is incomplete and cleanup failed; manual intervention required"
+                ) from exc
+            raise BinanceDemoExecutionError(
+                "Protection pair was not fully installed; any newly created leg was cancelled"
+            ) from exc
+
+        return {"verified": True, "stop_loss": existing_stop, "take_profit": existing_take}
 
     async def close(self) -> None:
         if self._owns_session and self._session is not None:
