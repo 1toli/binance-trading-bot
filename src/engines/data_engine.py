@@ -114,6 +114,7 @@ class DataEngine:
         # 數據緩存（內存）
         self._kline_cache: Dict[str, pd.DataFrame] = {}  # symbol:interval -> DataFrame
         self._latest_prices: Dict[str, float] = {}
+        self._last_market_message_at: Optional[datetime] = None
 
         # 特徵計算
         self.feature_calculator = TechnicalFeatures()
@@ -458,10 +459,12 @@ class DataEngine:
         while self._running:
             await asyncio.sleep(30)
 
-            if self.state == ConnectionState.CONNECTED:
-                # 檢查最後數據時間
-                # 如果超過 1 分鐘沒有數據，可能連接有問題
-                pass
+            if self.route_states["market"] == ConnectionState.CONNECTED:
+                last_message = self._last_market_message_at
+                if last_message is None or (datetime.utcnow() - last_message).total_seconds() > 90:
+                    logger.error("Futures market stream is stale; closing socket to force reconnect")
+                    if self.ws:
+                        await self.ws.close()
 
     # ==================== 消息處理 ====================
 
@@ -501,6 +504,8 @@ class DataEngine:
                 is_closed=kline['x']
             )
 
+            # Update market-feed freshness for the trading health guard.
+            self._last_market_message_at = datetime.utcnow()
             # 更新最新價格
             self._latest_prices[symbol] = kline_data.close
 
@@ -784,6 +789,11 @@ class DataEngine:
             'cached_symbols': list(self._kline_cache.keys()),
             'latest_prices': self._latest_prices,
             'private_stream_connected': self.private_ws is not None,
+            'market_data_fresh': bool(
+                self._last_market_message_at
+                and (datetime.utcnow() - self._last_market_message_at).total_seconds() <= 90
+            ),
+            'last_market_message_at': self._last_market_message_at.isoformat() if self._last_market_message_at else None,
             'private_stream_enabled': bool(_active_futures_client().api_key and _active_futures_client().api_secret)
         }
 
