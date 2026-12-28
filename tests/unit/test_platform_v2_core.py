@@ -93,12 +93,12 @@ def test_risk_gate_rejects_stale_data_and_unreconciled_account():
     assert not gate.evaluate(snapshot, strategy, ai, bad_context).approved
 
 
-def test_risk_gate_caps_position_notional():
+def test_risk_gate_disables_scale_in_when_position_is_open():
     snapshot, strategy, ai, context, limits = fixture_objects()
     context = RiskContext(**{**context.__dict__, "current_position_notional": Decimal("450")})
     result = RiskGate(limits).evaluate(snapshot, strategy, ai, context)
-    assert result.approved
-    assert result.allowed_notional == Decimal("50")
+    assert not result.approved
+    assert "Scale-in is disabled" in result.reason
 
 
 def test_risk_gate_rejects_non_finite_numeric_context():
