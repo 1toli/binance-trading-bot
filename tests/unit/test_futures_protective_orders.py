@@ -145,8 +145,9 @@ async def test_cleanup_verifies_order_remains_open_after_cancel_error(
     monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
     monkeypatch.setattr(binance_futures_client, "get_open_orders", lookup)
 
-    await FuturesOrderExecutor().cancel_protective_orders("BTCUSDT", [701])
+    confirmed = await FuturesOrderExecutor().cancel_protective_orders("BTCUSDT", [701])
 
+    assert confirmed is False
     cancel.assert_awaited_once_with("BTCUSDT", 701)
     lookup.assert_awaited_once_with("BTCUSDT")
 
@@ -204,3 +205,35 @@ async def test_no_filled_trigger_does_not_cancel_either_order(demo_settings, mon
 
     assert filled is False
     cancel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_protective_status_lookup_failure_fails_closed(demo_settings, monkeypatch):
+    lookup = AsyncMock(side_effect=RuntimeError("temporary API failure"))
+    monkeypatch.setattr(binance_futures_client, "get_order", lookup)
+
+    with pytest.raises(RuntimeError, match="status is unknown"):
+        await FuturesOrderExecutor().reconcile_protective_order_pair(
+            "BTCUSDT", 901, 902
+        )
+
+
+@pytest.mark.asyncio
+async def test_filled_trigger_requires_confirmed_sibling_cancellation(demo_settings, monkeypatch):
+    lookup = AsyncMock(side_effect=[
+        {"status": "FILLED", "orderId": 911},
+        {"status": "NEW", "orderId": 912},
+    ])
+    cancel = AsyncMock(side_effect=RuntimeError("cancel timeout"))
+    open_orders = AsyncMock(return_value=[{"orderId": 912, "status": "NEW"}])
+    monkeypatch.setattr(binance_futures_client, "get_order", lookup)
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+    monkeypatch.setattr(binance_futures_client, "get_open_orders", open_orders)
+
+    with pytest.raises(RuntimeError, match="cancellation is unconfirmed"):
+        await FuturesOrderExecutor().reconcile_protective_order_pair(
+            "BTCUSDT", 911, 912
+        )
+
+    cancel.assert_awaited_once_with("BTCUSDT", 912)
+    open_orders.assert_awaited_once_with("BTCUSDT")
