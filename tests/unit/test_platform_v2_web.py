@@ -58,3 +58,43 @@ def test_env_flag_rejects_ambiguous_values(monkeypatch):
     monkeypatch.setenv("V2_DEMO_ENABLED", "maybe")
     with pytest.raises(RuntimeError, match="explicit boolean"):
         web._env_flag("V2_DEMO_ENABLED")
+
+
+
+def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypatch):
+    class RiskContext:
+        user_authorized = False
+
+    async def noop(*args, **kwargs):
+        return None
+
+    class DemoRuntime(FakeRuntime):
+        risk_context = RiskContext()
+        audit = type("Audit", (), {"record": noop})()
+
+    async def demo_factory(**kwargs):
+        assert kwargs["trading_enabled"] is True
+        assert kwargs["user_authorized"] is False
+        return DemoRuntime()
+
+    async def paper_factory(**kwargs):
+        return FakeRuntime()
+
+    token = "d" * 24
+    monkeypatch.setattr(web, "create_paper_runtime", paper_factory)
+    monkeypatch.setattr(web, "create_demo_runtime", demo_factory)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setenv("V2_DASHBOARD_TOKEN", token)
+    monkeypatch.setenv("V2_DEMO_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_FUTURES_DEMO_API_KEY", "demo-key")
+    monkeypatch.setenv("BINANCE_FUTURES_DEMO_API_SECRET", "demo-secret")
+    headers = {"Authorization": "Bearer " + token}
+    with TestClient(web.create_app()) as client:
+        status = client.get("/api/v2/demo/status", headers=headers).json()
+        assert status["enabled"] is True
+        assert status["authorized"] is False
+        assert client.post("/api/v2/demo/authorize", headers=headers,
+                           json={"authorized": True}).json()["authorized"] is True
+        assert client.get("/api/v2/demo/status", headers=headers).json()["authorized"] is True
+        assert client.post("/api/v2/demo/authorize", headers=headers,
+                           json={"authorized": False}).json()["authorized"] is False
