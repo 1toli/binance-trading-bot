@@ -70,6 +70,7 @@ def create_app() -> FastAPI:
         dashboard_token = os.getenv("V2_DASHBOARD_TOKEN", "")
         if not api_key or len(dashboard_token) < 24:
             raise RuntimeError("Set ANTHROPIC_API_KEY and a V2_DASHBOARD_TOKEN of at least 24 characters")
+        demo_enabled = _env_flag("V2_DEMO_ENABLED")
         limits = RiskLimits(
             max_position_notional=Decimal(os.getenv("V2_MAX_POSITION_NOTIONAL", "100")),
             max_daily_loss=Decimal(os.getenv("V2_MAX_DAILY_LOSS", "25")),
@@ -83,7 +84,6 @@ def create_app() -> FastAPI:
             audit_path=os.getenv("V2_AUDIT_PATH", "data/platform_v2_audit.sqlite3"),
         )
         demo_runtime = None
-        demo_enabled = _env_flag("V2_DEMO_ENABLED")
         try:
             if demo_enabled:
                 demo_key = os.getenv("BINANCE_FUTURES_DEMO_API_KEY", "")
