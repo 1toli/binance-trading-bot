@@ -339,14 +339,22 @@ class FuturesOrderExecutor:
             if not validation.is_valid:
                 return self._failure(f"Risk rejected order: {validation.reason}")
 
-            response = await binance_futures_client.create_order(
-                symbol=order.symbol,
-                side=order.side,
-                order_type=order.order_type,
-                quantity=quantity,
-                price=order.price,
-                reduce_only=order.reduce_only,
-            )
+            # The final gate and exchange submission share a lock with the
+            # runtime kill switch. Revocation waits for an in-flight submission,
+            # and no later entry can pass this gate. Reduce-only exits remain allowed.
+            async with runtime_settings.entry_execution_lock:
+                if not order.reduce_only and not runtime_settings.trading_enabled:
+                    return self._failure("Trading authorization was revoked before order submission.")
+                if not order.reduce_only and not settings.BINANCE_TESTNET and not runtime_settings.live_ai_authorized:
+                    return self._failure("Live AI authorization was revoked before order submission.")
+                response = await binance_futures_client.create_order(
+                    symbol=order.symbol,
+                    side=order.side,
+                    order_type=order.order_type,
+                    quantity=quantity,
+                    price=order.price,
+                    reduce_only=order.reduce_only,
+                )
             executed_qty = Decimal(str(response.get("executedQty") or "0"))
             executed_price = Decimal(str(response.get("avgPrice") or "0"))
             if executed_price <= 0:
