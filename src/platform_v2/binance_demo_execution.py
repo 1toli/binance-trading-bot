@@ -13,7 +13,7 @@ class BinanceDemoExecutionError(RuntimeError):
     pass
 
 class BinanceFuturesDemoExecution:
-    BASE_URL = "https://testnet.binancefuture.com"
+    BASE_URL = "https://demo-fapi.binance.com"
 
     def __init__(self, *, api_key: str, api_secret: str,
                  session: aiohttp.ClientSession | None = None,
