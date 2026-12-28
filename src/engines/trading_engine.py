@@ -1118,10 +1118,18 @@ class TradingEngine:
                     if remaining_quantity == 0:
                         del self._positions[symbol]
                         if not runtime_settings.dry_run:
-                            await futures_order_executor.cancel_protective_orders(
+                            cancellations_confirmed = await futures_order_executor.cancel_protective_orders(
                                 symbol,
                                 [position.stop_loss_order_id, position.take_profit_order_id],
                             )
+                            if not cancellations_confirmed:
+                                logger.critical(
+                                    "Position closed but protective-order cancellation is unconfirmed for %s; "
+                                    "disabling new entries for manual reconciliation.", symbol,
+                                )
+                                await runtime_settings.set_trading_enabled(
+                                    False, changed_by="closed_position_protection_cleanup_guard"
+                                )
                         logger.info(
                             f"Closed position for {symbol}: {closed_quantity} @ {exit_price}, "
                             f"PnL {realized_pnl_pct:.2%}, Reason: {reason}"
