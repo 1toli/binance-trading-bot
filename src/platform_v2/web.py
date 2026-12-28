@@ -140,11 +140,16 @@ def create_app() -> FastAPI:
         if runtime is None:
             return {"mode": "FUTURES_DEMO", "enabled": False, "authorized": False,
                     "tradable": False, "reason": "Demo is disabled; no exchange orders can be sent"}
+        maintenance = await runtime.execution.maintain_protection(
+            stop_loss_pct=runtime.orchestrator.stop_loss_pct,
+            take_profit_pct=runtime.orchestrator.take_profit_pct,
+        )
         account = await runtime.execution.reconcile_account()
         return {"mode": "FUTURES_DEMO", "enabled": True,
                 "authorized": runtime.risk_context.user_authorized,
                 "tradable": bool(account.get("canTrade")) and account.get("reconciled") is True,
-                "automation": runtime.automation.status(), "account": account}
+                "automation": runtime.automation.status(),
+                "protection_maintenance": maintenance, "account": account}
 
     @app.post("/api/v2/demo/authorize", dependencies=[Depends(_authorized)])
     async def demo_authorize(payload: DemoAuthorizationRequest, request: Request) -> dict[str, Any]:
