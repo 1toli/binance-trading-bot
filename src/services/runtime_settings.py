@@ -51,12 +51,19 @@ class RuntimeSettings:
 
         # 鎖（防止並發修改）
         self._lock = asyncio.Lock()
+        # Serialize final entry submission against trading/consent revocation.
+        self._entry_execution_lock = asyncio.Lock()
 
         logger.info(
             f"RuntimeSettings initialized: "
             f"TRADING_ENABLED={self._trading_enabled}, "
             f"DRY_RUN={self._dry_run}"
         )
+
+    @property
+    def entry_execution_lock(self):
+        """Lock shared by entry submission and safety-switch revocation."""
+        return self._entry_execution_lock
 
     @property
     def trading_enabled(self) -> bool:
@@ -79,9 +86,30 @@ class RuntimeSettings:
         Returns:
             是否成功修改
         """
-        async with self._lock:
-            if self._trading_enabled == value:
-                logger.debug(f"trading_enabled already set to {value}, no change needed")
+        async with self._entry_execution_lock:
+            async with self._lock:
+                if self._trading_enabled == value:
+                    logger.debug(f"trading_enabled already set to {value}, no change needed")
+                    return True
+
+                old_value = self._trading_enabled
+                self._trading_enabled = value
+
+                # 記錄變更
+                self._record_change("trading_enabled", old_value, value, changed_by)
+
+                logger.warning(
+                    f"TRADING_ENABLED changed: {old_value} -> {value} "
+                    f"(by {changed_by})"
+                )
+
+                # 觸發回調
+                await self._trigger_callbacks("trading_enabled", value)
+
+                return True
+
+    async def set_dry_run(self, value: bool, changed_by: str = "api") -> bool:
+        """                logger.debug(f"trading_enabled already set to {value}, no change needed")
                 return True
 
             old_value = self._trading_enabled
@@ -141,16 +169,17 @@ class RuntimeSettings:
         return self._live_ai_authorized
 
     async def set_live_ai_authorized(self, value: bool, changed_by: str = "api") -> bool:
-        """Record or revoke explicit session-only user consent."""
-        async with self._lock:
-            old_value = self._live_ai_authorized
-            if old_value == value:
+        """Serialize consent revocation against any final entry submission."""
+        async with self._entry_execution_lock:
+            async with self._lock:
+                old_value = self._live_ai_authorized
+                if old_value == value:
+                    return True
+                self._live_ai_authorized = value
+                self._record_change("live_ai_authorized", old_value, value, changed_by)
+                logger.warning("LIVE_AI_AUTHORIZATION changed: %s -> %s (by %s)", old_value, value, changed_by)
+                await self._trigger_callbacks("live_ai_authorized", value)
                 return True
-            self._live_ai_authorized = value
-            self._record_change("live_ai_authorized", old_value, value, changed_by)
-            logger.warning("LIVE_AI_AUTHORIZATION changed: %s -> %s (by %s)", old_value, value, changed_by)
-            await self._trigger_callbacks("live_ai_authorized", value)
-            return True
 
     def _record_change(self, key: str, old_value: Any, new_value: Any, changed_by: str):
         """記錄設定變更"""
