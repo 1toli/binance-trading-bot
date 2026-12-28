@@ -76,7 +76,7 @@ uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
 - `V2_DEMO_LEVERAGE=1`（必须与 Demo 账户该交易对实际杠杆一致）
 - 同时仍需 `ANTHROPIC_API_KEY`、`V2_DASHBOARD_TOKEN` 和风险参数
 
-密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo runtime 的 REST URL 固定为 `https://demo-fapi.binance.com`，公共行情 WebSocket 使用 `wss://demo-fstream.binance.com`，不能通过配置切换到主网。
+密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo 签名交易执行 URL 固定为 `https://demo-fapi.binance.com`，不能通过配置切换到主网；行情分析只读取公开主网行情 `https://fapi.binance.com`，不需要交易密钥。
 
 启动后，在手机控制台先读取 Demo 状态，再点击“授权 AI 在 Demo 自动下单”。授权状态默认关闭，撤销授权会阻止新的 AI 评估/开仓请求，但不会自动平掉已有仓位；已有仓位仍需单独管理。Demo 目前仍处于集成开发阶段，未经订单生命周期、保护单和恢复测试，不得当作可持续运行的自动交易服务。
 
@@ -87,4 +87,4 @@ uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
 
 Demo 自主循环只在手机端明确授权后启动。撤销授权会把风控上下文的授权标志先设为 false，再请求循环停止；编排器还会在下单前重新读取授权和账户状态。每个交易对同一时间只允许一个持仓，不自动金字塔加仓；AI 输出 CLOSE 时会读取交易所真实持仓数量并走 reduce-only 平仓路径。循环运行期间禁用同一交易对的手动重复评估接口。
 
-Demo 自动授权前会调用币安 Futures 接口为无仓位、无挂单的交易对设置逐仓和指定杠杆；如果已有仓位/订单，不会强行修改设置。授权所需的 API key 应只授予 Futures 交易及读取权限，不要开启提现权限。
+Demo 自动授权前会调用币安 Futures Demo 接口为无仓位、无挂单的交易对设置逐仓和指定杠杆；如果已有仓位/订单，不会强行修改设置。授权所需的 API key 应只授予 Futures 交易及读取权限，不要开启提现权限。
