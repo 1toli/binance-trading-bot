@@ -121,8 +121,7 @@ def create_app() -> FastAPI:
         return FileResponse(page)
 
     @app.get("/api/v2/market/snapshot", dependencies=[Depends(_authorized)])
-    async def market_snapshot(symbol: str = "BTCUSDT",
-                              request: Request = None) -> dict[str, Any]:
+    async def market_snapshot(request: Request, symbol: str = "BTCUSDT") -> dict[str, Any]:
         normalized = symbol.strip().upper()
         if not re.fullmatch(r"[A-Z0-9]{2,16}USDT", normalized):
             raise HTTPException(status_code=422, detail="Only USDT perpetual symbols are supported")
