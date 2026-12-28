@@ -93,6 +93,9 @@ def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypa
         status = client.get("/api/v2/demo/status", headers=headers).json()
         assert status["enabled"] is True
         assert status["authorized"] is False
+        blocked = client.post("/api/v2/demo/evaluate", headers=headers,
+                              json={"symbol": "BTCUSDT", "proposed_notional": "20"})
+        assert blocked.status_code == 403
         assert client.post("/api/v2/demo/authorize", headers=headers,
                            json={"authorized": True}).json()["authorized"] is True
         assert client.get("/api/v2/demo/status", headers=headers).json()["authorized"] is True
