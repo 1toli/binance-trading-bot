@@ -1269,12 +1269,22 @@ class TradingEngine:
                                 "Protective trigger filled but position sync failed for %s: %s",
                                 symbol, sync_exc,
                             )
+                            await runtime_settings.set_trading_enabled(
+                                False, changed_by="protective_fill_sync_guard"
+                            )
                         continue
                 except Exception as reconcile_exc:
                     logger.critical(
-                        "Protective order reconciliation failed for %s: %s",
+                        "Protective order reconciliation failed for %s; "
+                        "skipping local duplicate close and disabling new entries: %s",
                         symbol, reconcile_exc,
                     )
+                    await runtime_settings.set_trading_enabled(
+                        False, changed_by="protective_reconciliation_guard"
+                    )
+                    # Exchange-side triggers may still be active. Do not issue
+                    # a competing local close while their status is unknown.
+                    continue
 
             current_price = self.data_engine.get_latest_price(symbol)
             if current_price is None:
