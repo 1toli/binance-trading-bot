@@ -1,0 +1,49 @@
+"""Explicit paper-only composition root for the V2 analysis pipeline."""
+from __future__ import annotations
+from dataclasses import dataclass
+from decimal import Decimal
+from .anthropic_analyst import AnthropicMarketAnalyst
+from .audit import SQLiteAuditLog
+from .binance_market_data import BinanceUsdMFuturesMarketData
+from .contracts import RiskLimits
+from .orchestrator import TradingOrchestrator
+from .paper_execution import PaperExecutionAdapter
+from .paper_risk_context import PaperRiskContextProvider
+from .risk import RiskGate
+from .strategy import MultiTimeframeTrendStrategy
+
+@dataclass
+class PaperRuntime:
+    orchestrator: TradingOrchestrator
+    market: BinanceUsdMFuturesMarketData
+    audit: SQLiteAuditLog
+    execution: PaperExecutionAdapter
+
+    async def close(self) -> None:
+        await self.market.close()
+
+async def create_paper_runtime(*, anthropic_api_key: str,
+                               risk_limits: RiskLimits,
+                               starting_balance: Decimal = Decimal("10000"),
+                               leverage: Decimal = Decimal("1"),
+                               model: str = "claude-sonnet-4-5",
+                               audit_path: str = "data/platform_v2_audit.sqlite3",
+                               intervals: tuple[str, ...] = ("5m", "15m", "1h")) -> PaperRuntime:
+    """Create a paper-only pipeline. No Binance order credentials are accepted."""
+    market = BinanceUsdMFuturesMarketData(testnet=True)
+    execution = PaperExecutionAdapter(starting_balance=starting_balance, leverage=leverage)
+    context = PaperRiskContextProvider(execution=execution, leverage=leverage, trading_enabled=True)
+    audit = SQLiteAuditLog(audit_path)
+    await audit.initialize()
+    orchestrator = TradingOrchestrator(
+        market=market,
+        strategy=MultiTimeframeTrendStrategy(required_intervals=intervals),
+        ai=AnthropicMarketAnalyst(api_key=anthropic_api_key, model=model),
+        risk_context=context,
+        risk_gate=RiskGate(risk_limits),
+        execution=execution,
+        audit=audit,
+        intervals=intervals,
+    )
+    return PaperRuntime(orchestrator=orchestrator, market=market,
+                        audit=audit, execution=execution)
