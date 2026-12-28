@@ -164,7 +164,9 @@ class BinanceFuturesDemoExecution:
             "totalWalletBalance": account.get("totalWalletBalance", "0"),
             "positions": [p for p in account.get("positions", [])
                           if Decimal(p.get("positionAmt", "0")) != 0],
-            "openOrders": orders,\n            "recentOrderCount": len(recent),\n            "dailyRealizedPnl": str(daily_pnl),
+            "openOrders": orders,
+            "recentOrderCount": len(recent),
+            "dailyRealizedPnl": str(daily_pnl),
         }
 
     async def close(self) -> None:
