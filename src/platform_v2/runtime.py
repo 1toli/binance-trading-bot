@@ -86,7 +86,7 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
         raise ValueError("Binance Futures Demo API credentials are required")
     if not trading_enabled:
         raise ValueError("Demo execution requires the server-side Demo enable switch")
-    market = BinanceUsdMFuturesMarketData(testnet=True)
+    market = BinanceUsdMFuturesMarketData(testnet=False)
     execution = BinanceFuturesDemoExecution(
         api_key=binance_api_key, api_secret=binance_api_secret,
     )
