@@ -189,6 +189,49 @@ class BinanceFuturesDemoExecution:
         }
 
 
+
+    async def prepare_symbol(self, *, symbol: str, leverage: Decimal) -> dict[str, Any]:
+        """Set isolated margin and leverage only when the symbol has no exposure or orders."""
+        if not leverage.is_finite() or leverage < 1 or leverage != leverage.to_integral_value():
+            raise ValueError("Futures leverage must be a positive integer")
+        account = await self.reconcile_account(symbol=symbol)
+        if account.get("dualSidePosition", True):
+            raise BinanceDemoExecutionError("Set the Demo account to one-way position mode before authorization")
+        if account.get("multiAssetsMargin", True):
+            raise BinanceDemoExecutionError("Disable Demo multi-assets margin before authorization")
+        settings = next((p for p in account["positionSettings"]
+                         if p.get("symbol") == symbol.upper()), None)
+        if settings is None:
+            raise BinanceDemoExecutionError("Exchange did not return settings for this symbol")
+        has_position = any(p.get("symbol") == symbol.upper()
+                           and Decimal(str(p.get("positionAmt", "0"))) != 0
+                           for p in account["positions"])
+        has_orders = bool(account.get("openOrders")) or bool(account.get("openAlgoOrders"))
+        if has_position or has_orders:
+            if settings.get("marginType") != "isolated" or Decimal(str(settings.get("leverage"))) != leverage:
+                raise BinanceDemoExecutionError(
+                    "Existing exposure/orders prevent safe automatic margin/leverage preparation"
+                )
+            return {"symbol": symbol.upper(), "marginType": "isolated",
+                    "leverage": str(leverage), "prepared": True, "changed": False}
+
+        if settings.get("marginType") != "isolated":
+            await self._request("POST", "/fapi/v1/marginType", {
+                "symbol": symbol.upper(), "marginType": "ISOLATED",
+            }, signed=True)
+        if Decimal(str(settings.get("leverage"))) != leverage:
+            await self._request("POST", "/fapi/v1/leverage", {
+                "symbol": symbol.upper(), "leverage": int(leverage),
+            }, signed=True)
+        verified = await self.reconcile_account(symbol=symbol)
+        final_settings = next((p for p in verified["positionSettings"]
+                               if p.get("symbol") == symbol.upper()), None)
+        if (final_settings is None or final_settings.get("marginType") != "isolated"
+                or Decimal(str(final_settings.get("leverage"))) != leverage):
+            raise BinanceDemoExecutionError("Could not verify isolated margin and configured leverage")
+        return {"symbol": symbol.upper(), "marginType": "isolated",
+                "leverage": str(leverage), "prepared": True, "changed": True}
+
     async def open_algo_orders(self, symbol: str) -> list[dict[str, Any]]:
         result = await self._request("GET", "/fapi/v1/openAlgoOrders",
                                      {"symbol": symbol.upper()}, signed=True)
