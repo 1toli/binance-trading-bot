@@ -1204,6 +1204,35 @@ class TradingEngine:
         telegram = get_telegram_notifier()
         
         for symbol, position in list(self._positions.items()):
+            # Exchange-side close-all triggers can fill independently of the
+            # local price loop. Detect that fill, cancel the sibling, and sync
+            # the actual exchange position before making another local decision.
+            if (
+                not runtime_settings.dry_run
+                and settings.BINANCE_TESTNET
+                and (position.stop_loss_order_id or position.take_profit_order_id)
+            ):
+                try:
+                    trigger_filled = await futures_order_executor.reconcile_protective_order_pair(
+                        symbol,
+                        position.stop_loss_order_id,
+                        position.take_profit_order_id,
+                    )
+                    if trigger_filled:
+                        try:
+                            await self.sync_positions_manual()
+                        except Exception as sync_exc:
+                            logger.critical(
+                                "Protective trigger filled but position sync failed for %s: %s",
+                                symbol, sync_exc,
+                            )
+                        continue
+                except Exception as reconcile_exc:
+                    logger.critical(
+                        "Protective order reconciliation failed for %s: %s",
+                        symbol, reconcile_exc,
+                    )
+
             current_price = self.data_engine.get_latest_price(symbol)
             if current_price is None:
                 continue
