@@ -35,7 +35,7 @@
 - src/platform_v2/anthropic_analyst.py：Anthropic 结构化分析适配器
 - src/platform_v2/paper_execution.py：本地纸面合约执行器（幂等、加仓、reduce-only 减仓、日内已实现盈亏）
 - src/platform_v2/paper_risk_context.py：纸面账户风险上下文提供器
-- src/platform_v2/binance_demo_execution.py：Binance Futures Demo 专用执行适配器（测试网域名固定、幂等订单查询、reduce-only 平仓）
+- src/platform_v2/binance_demo_execution.py：Binance Futures Demo 专用执行适配器（Demo 域名固定、幂等市价单、reduce-only 平仓、Algo 止损/止盈保护单）
 - src/platform_v2/binance_demo_risk_context.py：Demo 账户/仓位/日内损益/近一分钟订单数风险上下文
 - src/platform_v2/audit.py：SQLite 审计记录及敏感字段递归脱敏
 - src/platform_v2/orchestrator.py：分析、风控、幂等提交和异常审计编排
@@ -53,7 +53,7 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前已增加独立 Futures Demo runtime、Demo 状态/分析执行 API，以及手机端授权与撤销按钮。Demo 默认关闭；只有服务器设置 V2_DEMO_ENABLED=true 并配置 BINANCE_FUTURES_DEMO_API_KEY / BINANCE_FUTURES_DEMO_API_SECRET 后才会初始化；用户仍须在手机后台明确点击授权，默认 user_authorized=false。V2_DEMO_LEVERAGE 必须与交易所该交易对实际杠杆一致，且当前风险上下文仅支持单向持仓、逐仓和单资产保证金。当前仍未完成：Demo 端到端真实订单验证、持久化订单生命周期/部分成交和断线未知订单恢复、自动止损止盈保护单、CLOSE 自动退出工作流、WebSocket 行情流接入与重连补数、后台部署验收及主网执行。当前不能用于实盘。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前已增加独立 Futures Demo runtime、Demo 状态/分析执行 API，以及手机端授权与撤销按钮。Demo 默认关闭；只有服务器设置 V2_DEMO_ENABLED=true 并配置 BINANCE_FUTURES_DEMO_API_KEY / BINANCE_FUTURES_DEMO_API_SECRET 后才会初始化；用户仍须在手机后台明确点击授权，默认 user_authorized=false。V2_DEMO_LEVERAGE 必须与交易所该交易对实际杠杆一致，且当前风险上下文仅支持单向持仓、逐仓和单资产保证金。当前已实现成交后安装并核验 close-all 止损/止盈 Algo 订单；若任一保护腿失败会返回人工介入状态，并在已有仓位缺少两类保护单时拒绝新开仓。仍未完成：Demo 端到端真实订单验证、持久化订单生命周期/部分成交和断线未知订单恢复、保护单触发后的后台自动清理、CLOSE 自动退出工作流、连续自主运行调度、WebSocket 行情流接入与重连补数、后台部署验收及主网执行。当前不能用于实盘。
 
 
 ## Paper 模式启动
@@ -78,3 +78,7 @@ uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
 密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo runtime 的 REST URL 固定为 `https://demo-fapi.binance.com`，公共行情 WebSocket 使用 `wss://demo-fstream.binance.com`，不能通过配置切换到主网。
 
 启动后，在手机控制台先读取 Demo 状态，再点击“授权 AI 在 Demo 自动下单”。授权状态默认关闭，撤销授权会阻止新的 AI 评估/开仓请求，但不会自动平掉已有仓位；已有仓位仍需单独管理。Demo 目前仍处于集成开发阶段，未经订单生命周期、保护单和恢复测试，不得当作可持续运行的自动交易服务。
+
+
+## Demo 保护单说明
+成交确认后，编排器会根据成交后交易所仓位的真实 entryPrice，按 `V2_DEMO_STOP_LOSS_PCT`（默认 1%）与 `V2_DEMO_TAKE_PROFIT_PCT`（默认 2%）计算保护价，并调用 USDⓈ-M Algo Order API 创建 `STOP_MARKET` 与 `TAKE_PROFIT_MARKET`，使用 `closePosition=true` 和 `workingType=MARK_PRICE`。两条保护单都必须返回 `algoStatus=NEW` 才视为安装成功。若第二条失败，会尝试撤销第一条；撤销也失败时明确要求人工介入。该逻辑尚未完成触发后后台持续清理与断线恢复验收，不能视为生产级保护服务。
