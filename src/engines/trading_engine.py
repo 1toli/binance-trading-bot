@@ -1376,6 +1376,50 @@ class TradingEngine:
                 "unrealized_pnl": Decimal(str(item.get("unRealizedProfit") or "0")),
             }
 
+        # Recover exchange-side close-all triggers after process restart. Only
+        # adopt unambiguous STOP_MARKET / TAKE_PROFIT_MARKET orders that close
+        # the current position side; never guess when duplicates exist.
+        for symbol, data in remote.items():
+            try:
+                open_orders = await _active_futures_client().get_open_orders(symbol)
+            except Exception as exc:
+                logger.critical(
+                    "Could not restore protective orders for %s: %s", symbol, exc
+                )
+                data["protective_orders_ready"] = False
+                continue
+
+            exit_side = "SELL" if data["side"] == "LONG" else "BUY"
+            stop_orders = [
+                order for order in open_orders
+                if str(order.get("type", "")).upper() == "STOP_MARKET"
+                and str(order.get("side", "")).upper() == exit_side
+                and str(order.get("closePosition", "")).lower() == "true"
+                and str(order.get("status", "")).upper() == "NEW"
+            ]
+            take_profit_orders = [
+                order for order in open_orders
+                if str(order.get("type", "")).upper() == "TAKE_PROFIT_MARKET"
+                and str(order.get("side", "")).upper() == exit_side
+                and str(order.get("closePosition", "")).lower() == "true"
+                and str(order.get("status", "")).upper() == "NEW"
+            ]
+            if len(stop_orders) == 1 and len(take_profit_orders) == 1:
+                data["stop_loss_order_id"] = str(stop_orders[0]["orderId"])
+                data["take_profit_order_id"] = str(take_profit_orders[0]["orderId"])
+                data["stop_loss"] = Decimal(str(stop_orders[0].get("stopPrice") or "0"))
+                data["take_profit"] = Decimal(str(take_profit_orders[0].get("stopPrice") or "0"))
+                data["protective_orders_ready"] = (
+                    data["stop_loss"] > 0 and data["take_profit"] > 0
+                )
+            else:
+                data["protective_orders_ready"] = False
+                logger.critical(
+                    "Protective order recovery incomplete for %s: stop=%s take_profit=%s; "
+                    "automatic new entries must remain blocked until reconciled",
+                    symbol, len(stop_orders), len(take_profit_orders),
+                )
+
         async with self._position_lock:
             for symbol in list(self._positions):
                 if symbol in tracked_symbols and symbol not in remote:
@@ -1397,6 +1441,11 @@ class TradingEngine:
                         current_price=data["current_price"],
                         unrealized_pnl=data["unrealized_pnl"],
                         entry_time=datetime.utcnow(),
+                        stop_loss=data.get("stop_loss"),
+                        take_profit=data.get("take_profit"),
+                        stop_loss_order_id=data.get("stop_loss_order_id"),
+                        take_profit_order_id=data.get("take_profit_order_id"),
+                        protective_orders_ready=data.get("protective_orders_ready", False),
                     )
                     synced.append({
                         "symbol": symbol,
@@ -1424,6 +1473,11 @@ class TradingEngine:
                     })
                 current.current_price = data["current_price"]
                 current.unrealized_pnl = data["unrealized_pnl"]
+                current.stop_loss = data.get("stop_loss")
+                current.take_profit = data.get("take_profit")
+                current.stop_loss_order_id = data.get("stop_loss_order_id")
+                current.take_profit_order_id = data.get("take_profit_order_id")
+                current.protective_orders_ready = data.get("protective_orders_ready", False)
 
         logger.info(
             "USDⓈ-M Futures position sync complete: "
