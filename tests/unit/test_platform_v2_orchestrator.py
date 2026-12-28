@@ -26,7 +26,7 @@ class FakeAI:
                           input_fingerprint="snapshot-1")
 
 class FakeContext:
-    async def build(self, symbol, proposed_notional):
+    async def build(self, snapshot, proposed_notional):
         return RiskContext(datetime.now(timezone.utc), Decimal("0"), Decimal(proposed_notional),
                            Decimal("0"), Decimal("2"), 0, True, True, True, True)
 
