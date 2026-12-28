@@ -17,7 +17,10 @@ class TradingOrchestrator:
     def __init__(self, *, market: MarketDataPort, strategy: StrategyPort,
                  ai: AIAnalysisPort, risk_context: RiskContextPort,
                  risk_gate: RiskGate, execution: ExchangeExecutionPort,
-                 audit: AuditPort, intervals: tuple[str, ...] = ("5m", "15m", "1h")):
+                 audit: AuditPort, intervals: tuple[str, ...] = ("5m", "15m", "1h"),
+                 protection: Any | None = None,
+                 stop_loss_pct: Decimal = Decimal("0.01"),
+                 take_profit_pct: Decimal = Decimal("0.02")):
         self.market = market
         self.strategy = strategy
         self.ai = ai
@@ -26,6 +29,9 @@ class TradingOrchestrator:
         self.execution = execution
         self.audit = audit
         self.intervals = intervals
+        self.protection = protection
+        self.stop_loss_pct = stop_loss_pct
+        self.take_profit_pct = take_profit_pct
 
     async def evaluate_and_execute(self, *, symbol: str, proposed_notional: Decimal) -> dict[str, Any]:
         if not symbol or not isinstance(proposed_notional, Decimal) or not proposed_notional.is_finite() or proposed_notional <= 0:
@@ -68,9 +74,39 @@ class TradingOrchestrator:
                 "symbol": symbol, "client_order_id": client_order_id,
                 "result": dict(order),
             })
+            protection_result = None
+            if self.protection is not None:
+                executed = Decimal(str(order.get("executedQty", "0")))
+                order_status = str(order.get("status", "")).upper()
+                if executed > 0 or order_status == "FILLED":
+                    prefix = "v2p_" + hashlib.sha256(client_order_id.encode()).hexdigest()[:20]
+                    try:
+                        protection_result = await self.protection.protect_position(
+                            symbol=symbol, stop_loss_pct=self.stop_loss_pct,
+                            take_profit_pct=self.take_profit_pct,
+                            client_order_id_prefix=prefix,
+                        )
+                        await self.audit.record("protection_verified", {
+                            "symbol": symbol, "client_order_id_prefix": prefix,
+                            "verified": bool(protection_result.get("verified")),
+                        })
+                    except Exception as protection_error:
+                        await self.audit.record("protection_failed", {
+                            "symbol": symbol, "client_order_id_prefix": prefix,
+                            "error_type": type(protection_error).__name__,
+                        })
+                        return {"status": "protection_failed_manual_intervention",
+                                "action": result.action.value,
+                                "client_order_id": client_order_id,
+                                "reason": "Entry may be open but both protective orders were not verified; inspect Demo account immediately"}
+                elif order_status not in {"NEW", "PENDING_NEW"}:
+                    return {"status": "entry_not_confirmed",
+                            "client_order_id": client_order_id,
+                            "reason": "Exchange did not confirm a fill; reconcile before retrying"}
             return {"status": "submitted", "action": result.action.value,
                     "allowed_notional": str(result.allowed_notional),
-                    "client_order_id": client_order_id, "exchange_result": dict(order)}
+                    "client_order_id": client_order_id, "exchange_result": dict(order),
+                    "protection": protection_result}
         except Exception as exc:
             # Never leak credentials or exception payloads into client responses.
             try:
