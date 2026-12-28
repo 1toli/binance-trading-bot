@@ -1,0 +1,40 @@
+"""Explicitly gated Binance Futures Demo risk context provider."""
+from __future__ import annotations
+from datetime import datetime, timezone
+from decimal import Decimal
+from .contracts import MarketSnapshot
+from .binance_demo_execution import BinanceFuturesDemoExecution
+from .risk import RiskContext
+
+class BinanceDemoRiskContextProvider:
+    def __init__(self, *, execution: BinanceFuturesDemoExecution,
+                 leverage: Decimal, trading_enabled: bool,
+                 user_authorized: bool):
+        if not leverage.is_finite() or leverage < 1:
+            raise ValueError("Leverage must be finite and at least one")
+        self.execution = execution
+        self.leverage = leverage
+        self.trading_enabled = trading_enabled
+        self.user_authorized = user_authorized
+
+    async def build(self, snapshot: MarketSnapshot, proposed_notional: str) -> RiskContext:
+        snapshot.validate()
+        account = await self.execution.reconcile_account()
+        if not account.get("reconciled") or not account.get("canTrade"):
+            raise RuntimeError("Futures Demo account is unavailable or not tradable")
+        current_notional = Decimal("0")
+        for position in account["positions"]:
+            if position["symbol"] == snapshot.symbol:
+                current_notional += abs(Decimal(position["positionAmt"])) * snapshot.mark_price
+        return RiskContext(
+            now=datetime.now(timezone.utc),
+            current_position_notional=current_notional,
+            proposed_notional=Decimal(proposed_notional),
+            daily_realized_pnl=Decimal(account["dailyRealizedPnl"]),
+            leverage=self.leverage,
+            open_order_count_last_minute=int(account["recentOrderCount"]),
+            trading_enabled=self.trading_enabled,
+            user_authorized=self.user_authorized,
+            exchange_connected=True,
+            account_reconciled=True,
+        )
