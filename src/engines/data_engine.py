@@ -302,7 +302,14 @@ class DataEngine:
             cycle += 1
             # Account info is refreshed every minute; all-symbol open orders are
             # reconciled less frequently to avoid unnecessary request weight.
-            await self._reconcile_private_state(include_orders=(cycle % 5 == 0))
+            try:
+                await self._reconcile_private_state(include_orders=(cycle % 5 == 0))
+            except Exception:
+                # A failed REST snapshot means private events may have been missed.
+                # Force the outer connection loop to reconnect and retry a full snapshot.
+                if self.private_ws:
+                    await self.private_ws.close()
+                return
 
     async def _handle_private_message(self, message: str) -> bool:
         """Dispatch private account/order events. Return True to reconnect."""
