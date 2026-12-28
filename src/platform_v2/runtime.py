@@ -34,6 +34,7 @@ class DemoRuntime:
     market: BinanceUsdMFuturesMarketData
     audit: SQLiteAuditLog
     execution: BinanceFuturesDemoExecution
+    risk_context: BinanceDemoRiskContextProvider
 
     async def close(self) -> None:
         await self.market.close()
@@ -70,14 +71,14 @@ async def create_paper_runtime(*, anthropic_api_key: str,
 async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
                               binance_api_secret: str, risk_limits: RiskLimits,
                               leverage: Decimal, trading_enabled: bool,
-                              user_authorized: bool, model: str = "claude-sonnet-4-5",
+                              user_authorized: bool = False, model: str = "claude-sonnet-4-5",
                               audit_path: str = "data/platform_v2_demo_audit.sqlite3",
                               intervals: tuple[str, ...] = ("5m", "15m", "1h")) -> DemoRuntime:
     """Create a Futures Demo-only pipeline. Mainnet URL cannot be configured here."""
     if not binance_api_key or not binance_api_secret:
         raise ValueError("Binance Futures Demo API credentials are required")
-    if not trading_enabled or not user_authorized:
-        raise ValueError("Demo execution requires both explicit enable and user authorization")
+    if not trading_enabled:
+        raise ValueError("Demo execution requires the server-side Demo enable switch")
     market = BinanceUsdMFuturesMarketData(testnet=True)
     execution = BinanceFuturesDemoExecution(
         api_key=binance_api_key, api_secret=binance_api_secret,
@@ -99,4 +100,4 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
         intervals=intervals,
     )
     return DemoRuntime(orchestrator=orchestrator, market=market,
-                       audit=audit, execution=execution)
+                       audit=audit, execution=execution, risk_context=context)
