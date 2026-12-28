@@ -113,6 +113,7 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
         orchestrator=orchestrator, audit=audit, symbols=symbols,
         proposed_notional=proposed_notional,
         interval_seconds=scan_interval_seconds,
+        maintenance=execution.maintain_protection,
     )
     return DemoRuntime(orchestrator=orchestrator, market=market,
                        audit=audit, execution=execution, risk_context=context,
