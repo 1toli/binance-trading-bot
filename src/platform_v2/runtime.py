@@ -5,6 +5,7 @@ import os
 from decimal import Decimal
 
 from .anthropic_analyst import AnthropicMarketAnalyst
+from .autonomous import AutonomousTradingLoop
 from .audit import SQLiteAuditLog
 from .binance_demo_execution import BinanceFuturesDemoExecution
 from .binance_demo_risk_context import BinanceDemoRiskContextProvider
@@ -36,8 +37,10 @@ class DemoRuntime:
     audit: SQLiteAuditLog
     execution: BinanceFuturesDemoExecution
     risk_context: BinanceDemoRiskContextProvider
+    automation: AutonomousTradingLoop
 
     async def close(self) -> None:
+        await self.automation.stop()
         await self.market.close()
         await self.execution.close()
 
@@ -74,7 +77,10 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
                               leverage: Decimal, trading_enabled: bool,
                               user_authorized: bool = False, model: str = "claude-sonnet-4-5",
                               audit_path: str = "data/platform_v2_demo_audit.sqlite3",
-                              intervals: tuple[str, ...] = ("5m", "15m", "1h")) -> DemoRuntime:
+                              intervals: tuple[str, ...] = ("5m", "15m", "1h"),
+                              symbols: tuple[str, ...] = ("BTCUSDT",),
+                              proposed_notional: Decimal = Decimal("25"),
+                              scan_interval_seconds: int = 60) -> DemoRuntime:
     """Create a Futures Demo-only pipeline. Mainnet URL cannot be configured here."""
     if not binance_api_key or not binance_api_secret:
         raise ValueError("Binance Futures Demo API credentials are required")
@@ -103,5 +109,11 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
         stop_loss_pct=Decimal(os.getenv("V2_DEMO_STOP_LOSS_PCT", "0.01")),
         take_profit_pct=Decimal(os.getenv("V2_DEMO_TAKE_PROFIT_PCT", "0.02")),
     )
+    automation = AutonomousTradingLoop(
+        orchestrator=orchestrator, audit=audit, symbols=symbols,
+        proposed_notional=proposed_notional,
+        interval_seconds=scan_interval_seconds,
+    )
     return DemoRuntime(orchestrator=orchestrator, market=market,
-                       audit=audit, execution=execution, risk_context=context)
+                       audit=audit, execution=execution, risk_context=context,
+                       automation=automation)
