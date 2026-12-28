@@ -34,6 +34,8 @@
 - src/platform_v2/anthropic_analyst.py：Anthropic 结构化分析适配器
 - src/platform_v2/paper_execution.py：本地纸面合约执行器（幂等、加仓、reduce-only 减仓、日内已实现盈亏）
 - src/platform_v2/paper_risk_context.py：纸面账户风险上下文提供器
+- src/platform_v2/binance_demo_execution.py：Binance Futures Demo 专用执行适配器（测试网域名固定、幂等订单查询、reduce-only 平仓）
+- src/platform_v2/binance_demo_risk_context.py：Demo 账户/仓位/日内损益/近一分钟订单数风险上下文
 - src/platform_v2/audit.py：SQLite 审计记录及敏感字段递归脱敏
 - src/platform_v2/orchestrator.py：分析、风控、幂等提交和异常审计编排
 - 后续 API/UI：src/api/v2/、templates/mobile_v2/
@@ -48,4 +50,4 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前仍未完成 WebSocket 实时行情、真实账户上下文/对账、真实 Futures Demo 下单与保护单、API 路由和手机 UI；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前仍未完成 WebSocket 实时行情、持久化订单状态机、完整保护止损/止盈流程、API 路由和手机 UI；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
