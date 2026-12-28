@@ -37,10 +37,24 @@ class RiskGate:
             return RiskResult(False, TradeAction.HOLD, reason)
         try:
             snapshot.validate()
-        except ValueError as exc:
-            return reject(f"Invalid market snapshot: {exc}")
+            strategy.validate()
+            ai.validate()
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            return reject(f"Input validation failed: {exc}")
+        if ai.action == TradeAction.CLOSE:
+            return reject("CLOSE is an exit workflow, never a new-entry approval")
         if context.now.tzinfo is None:
             return reject("Risk clock must be timezone-aware")
+        numeric = {
+            "current_position_notional": context.current_position_notional,
+            "proposed_notional": context.proposed_notional,
+            "daily_realized_pnl": context.daily_realized_pnl,
+            "leverage": context.leverage,
+        }
+        if any(not isinstance(v, Decimal) or not v.is_finite() for v in numeric.values()):
+            return reject("Risk context contains a non-finite or invalid decimal")
+        if context.open_order_count_last_minute < 0:
+            return reject("Open order count cannot be negative")
         age = (context.now - snapshot.observed_at).total_seconds()
         if age < -2 or age > self.limits.max_snapshot_age_seconds:
             return reject("Market snapshot is stale or from the future")
@@ -62,10 +76,10 @@ class RiskGate:
             action = require_consensus(strategy, ai,
                 min_ai_confidence=self.limits.min_ai_confidence,
                 min_strategy_confidence=self.limits.min_strategy_confidence)
-        except ValueError as exc:
+        except (ValueError, TypeError, ArithmeticError) as exc:
             return reject(f"Decision validation failed: {exc}")
-        if action == TradeAction.HOLD:
-            return reject("AI and strategy did not reach valid consensus")
+        if action not in {TradeAction.LONG, TradeAction.SHORT}:
+            return reject("No valid entry consensus")
         if context.proposed_notional <= 0 or context.current_position_notional < 0:
             return reject("Position notionals are invalid")
         remaining = self.limits.max_position_notional - context.current_position_notional
