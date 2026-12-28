@@ -201,3 +201,31 @@ async def test_orchestrator_never_closes_when_user_authorization_is_revoked():
     )
     assert result["status"] == "rejected"
     assert result["action"] == "CLOSE"
+
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_rechecks_authorization_immediately_before_entry():
+    class RevokedContext:
+        def __init__(self):
+            self.calls = 0
+        async def build(self, snapshot, proposed_notional):
+            self.calls += 1
+            return RiskContext(
+                datetime.now(timezone.utc), Decimal("0"), Decimal(proposed_notional),
+                Decimal("0"), Decimal("2"), 0, True, self.calls == 1, True, True,
+            )
+
+    execution, context = FakeExecution(), RevokedContext()
+    service = TradingOrchestrator(
+        market=FakeMarket(), strategy=FakeStrategy(), ai=FakeAI(),
+        risk_context=context,
+        risk_gate=RiskGate(RiskLimits(Decimal("500"), Decimal("50"), Decimal("5"))),
+        execution=execution, audit=FakeAudit(), intervals=("5m",),
+    )
+    result = await service.evaluate_and_execute(
+        symbol="BTCUSDT", proposed_notional=Decimal("100"),
+    )
+    assert result["status"] == "rejected"
+    assert "Final pre-submit check" in result["reason"]
+    assert execution.orders == []
