@@ -9,12 +9,16 @@ from src.config import settings
 from src.services.futures_order_executor import FuturesOrderExecutor
 from src.services.risk_manager import Order, ValidationResult, risk_management_system
 from src.services.binance_futures_client import binance_futures_client
+from src.services.runtime_settings import runtime_settings
 
 
 @pytest.mark.asyncio
 async def test_limit_order_is_rounded_to_exchange_filters(monkeypatch):
     monkeypatch.setattr(settings, "DRY_RUN", False)
     monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
+    monkeypatch.setattr(runtime_settings, "_trading_enabled", True)
+    monkeypatch.setattr(runtime_settings, "_dry_run", False)
+    monkeypatch.setattr(settings, "DRY_RUN", False)
     executor = FuturesOrderExecutor()
     monkeypatch.setattr(
         binance_futures_client,
