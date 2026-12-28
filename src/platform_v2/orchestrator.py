@@ -70,10 +70,6 @@ class TradingOrchestrator:
                 reference_price=str(snapshot.mark_price),
                 client_order_id=client_order_id,
             )
-            await self.audit.record("entry_submission_result", {
-                "symbol": symbol, "client_order_id": client_order_id,
-                "result": dict(order),
-            })
             protection_result = None
             if self.protection is not None:
                 executed = Decimal(str(order.get("executedQty", "0")))
@@ -103,6 +99,10 @@ class TradingOrchestrator:
                     return {"status": "entry_pending_reconcile_required",
                             "client_order_id": client_order_id,
                             "reason": "Entry fill is not confirmed and protection is not installed; reconcile exchange state before retrying"}
+            await self.audit.record("entry_submission_result", {
+                "symbol": symbol, "client_order_id": client_order_id,
+                "result": dict(order),
+            })
             return {"status": "submitted", "action": result.action.value,
                     "allowed_notional": str(result.allowed_notional),
                     "client_order_id": client_order_id, "exchange_result": dict(order),
