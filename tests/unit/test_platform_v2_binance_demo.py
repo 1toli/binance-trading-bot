@@ -162,3 +162,47 @@ async def test_demo_risk_context_blocks_existing_position_without_both_protectio
     )
     context = await provider.build(snapshot, "20")
     assert context.protection_verified is False
+
+
+
+@pytest.mark.asyncio
+async def test_demo_protection_maintenance_repairs_position_missing_protection():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    async def reconcile(symbol=None):
+        return {
+            "positions": [{"symbol": "BTCUSDT", "positionAmt": "0.01", "entryPrice": "100"}],
+            "openAlgoOrders": [],
+        }
+    async def filters(symbol):
+        return {"step_size": Decimal("0.001"), "min_qty": Decimal("0.001"),
+                "min_notional": Decimal("5"), "tick_size": Decimal("0.1")}
+    async def open_orders(symbol):
+        return []
+    async def request(method, path, params=None, signed=False):
+        return {"algoStatus": "NEW", "clientAlgoId": params["clientAlgoId"]}
+    adapter.reconcile_account = reconcile
+    adapter._symbol_filters = filters
+    adapter.open_algo_orders = open_orders
+    adapter._request = request
+    result = await adapter.maintain_protection()
+    assert result["BTCUSDT"]["status"] == "protected"
+    assert result["BTCUSDT"]["verified"] is True
+
+
+@pytest.mark.asyncio
+async def test_demo_protection_maintenance_cancels_orphan_orders_when_flat():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    async def reconcile(symbol=None):
+        return {
+            "positions": [],
+            "openAlgoOrders": [{"symbol": "BTCUSDT", "clientAlgoId": "v2p_old_sl"}],
+        }
+    cancelled = []
+    async def cancel(symbol, client_algo_id):
+        cancelled.append((symbol, client_algo_id))
+        return {"complete": True}
+    adapter.reconcile_account = reconcile
+    adapter._cancel_algo_order = cancel
+    result = await adapter.maintain_protection()
+    assert result["BTCUSDT"]["status"] == "orphan_protection_cancelled"
+    assert cancelled == [("BTCUSDT", "v2p_old_sl")]
