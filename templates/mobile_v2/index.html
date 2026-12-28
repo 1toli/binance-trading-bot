@@ -71,6 +71,12 @@ async function refresh(){
   $("pnl").textContent=(a.realized_pnl||"0")+" USDT";
   $("positions").textContent="持倉："+JSON.stringify(a.open_positions||{});
 }
+async function refreshMarket(){
+  const symbol=$("symbol").value.trim().toUpperCase()||"BTCUSDT";
+  const data=await api("/api/v2/market/snapshot?symbol="+encodeURIComponent(symbol));
+  $("marketPrice").textContent=symbol+"  "+data.mark_price+" USDT";
+  $("marketUpdated").textContent="資料時間："+data.observed_at+" · "+data.source;
+}
 async function refreshDemo(){
   const data=await api("/api/v2/demo/status");
   if(!data.enabled){
@@ -89,7 +95,7 @@ async function refreshDemo(){
 }
 $("connect").onclick=async()=>{
   bearer=$("token").value.trim();
-  try{await refresh();await refreshDemo();$("result").textContent="已連線。PAPER 與 Demo 為分離環境。";}
+  try{await refresh();await refreshDemo();await refreshMarket();$("result").textContent="已連線。PAPER 與 Demo 為分離環境。";}
   catch(e){$("result").textContent=e.message;}
 };
 $("evaluate").onclick=async()=>{
@@ -100,7 +106,7 @@ $("evaluate").onclick=async()=>{
   }catch(e){$("result").textContent="執行未完成："+e.message;}
   finally{$("evaluate").disabled=false;}
 };
-$("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
+$("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};\nsetInterval(()=>{if(bearer)refreshMarket().catch(()=>{});},10000);\n$("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
 $("demoAuthorize").onclick=async()=>{
   if(!window.confirm("確認啟動 AI 在幣安 Futures Demo 測試帳戶自動分析與下單？這不是實盤，但會持續產生測試交易，直到停止或撤銷授權。"))return;
   try{await api("/api/v2/demo/authorize",{method:"POST",body:JSON.stringify({authorized:true})});await refreshDemo();}
