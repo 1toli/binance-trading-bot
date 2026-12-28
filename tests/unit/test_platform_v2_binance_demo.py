@@ -39,7 +39,7 @@ async def test_demo_close_is_reduce_only_and_uses_position_side():
         return {"step_size": Decimal("0.001"), "min_qty": Decimal("0.001"),
                 "min_notional": Decimal("5")}
     async def reconcile(symbol=None):
-        return {"positions": [{"symbol": "BTCUSDT", "positionAmt": "-0.02"}]}
+        return {"dualSidePosition": False, "positions": [{"symbol": "BTCUSDT", "positionAmt": "-0.02"}]}
     calls = []
     async def request(method, path, params=None, signed=False):
         calls.append(params)
