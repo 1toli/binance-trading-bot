@@ -86,9 +86,11 @@ class RiskGate:
             return reject("No valid entry consensus")
         if context.current_position_notional > 0 and not context.protection_verified:
             return reject("Existing position lacks verified stop-loss/take-profit protection")
+        if context.current_position_notional > 0:
+            return reject("Scale-in is disabled while a position is open; wait for an AI CLOSE decision")
         if context.proposed_notional <= 0 or context.current_position_notional < 0:
             return reject("Position notionals are invalid")
-        remaining = self.limits.max_position_notional - context.current_position_notional
+        remaining = self.limits.max_position_notional
         allowed = min(context.proposed_notional, remaining)
         if allowed <= 0:
             return reject("Maximum position notional reached")
