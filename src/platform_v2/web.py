@@ -120,6 +120,24 @@ def create_app() -> FastAPI:
         page = Path(__file__).resolve().parents[2] / "templates" / "mobile_v2" / "index.html"
         return FileResponse(page)
 
+    @app.get("/api/v2/market/snapshot", dependencies=[Depends(_authorized)])
+    async def market_snapshot(symbol: str = "BTCUSDT",
+                              request: Request = None) -> dict[str, Any]:
+        normalized = symbol.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{2,16}USDT", normalized):
+            raise HTTPException(status_code=422, detail="Only USDT perpetual symbols are supported")
+        runtime: PaperRuntime = request.app.state.runtime
+        snapshot = await runtime.market.snapshot(normalized, ("5m", "15m", "1h"))
+        snapshot.validate()
+        return {"symbol": normalized, "mark_price": str(snapshot.mark_price),
+                "observed_at": snapshot.observed_at.isoformat(),
+                "source": snapshot.source,
+                "candles": {interval: [
+                    {"close_time": candle.close_time.isoformat(),
+                     "close": str(candle.close), "closed": candle.closed}
+                    for candle in rows[-3:]
+                ] for interval, rows in snapshot.candles.items()}}
+
     @app.get("/api/v2/status", dependencies=[Depends(_authorized)])
     async def status(request: Request) -> dict[str, Any]:
         runtime: PaperRuntime = request.app.state.runtime
