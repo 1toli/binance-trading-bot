@@ -53,3 +53,9 @@ async def test_demo_close_is_reduce_only_and_uses_position_side():
     assert calls[0]["side"] == "BUY"
     assert calls[0]["reduceOnly"] == "true"
     assert calls[0]["quantity"] == "0.01"
+
+
+
+def test_demo_adapter_uses_only_current_demo_rest_host():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    assert adapter.BASE_URL == "https://demo-fapi.binance.com"
