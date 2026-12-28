@@ -219,6 +219,7 @@ class TradingEngine:
             self.data_engine.on_kline(self._on_kline)
             self.data_engine.on_signal(self._on_signal)
             self.data_engine.on_error(self._on_error)
+            self.data_engine.on_account(self._on_private_account_reconciled)
 
             # 啟動數據引擎
             await self.data_engine.start()
@@ -477,6 +478,20 @@ class TradingEngine:
             self._daily_trades = 0  # 簡化：每小時重置
 
     # ==================== 數據回調 ====================
+
+    async def _on_private_account_reconciled(self, data: Dict[str, Any]):
+        """Rebuild local Futures positions after a private-stream reconnect snapshot."""
+        if runtime_settings.dry_run or data.get("event") != "REST_RECONCILIATION":
+            return
+        try:
+            await self.sync_positions_manual()
+            await self._update_account_info()
+        except Exception as exc:
+            logger.critical(
+                "Private-stream recovery snapshot could not be applied; disabling new entries: %s",
+                exc,
+            )
+            await runtime_settings.set_trading_enabled(False, changed_by="private_stream_recovery_guard")
 
     async def _on_kline(self, data: Dict[str, Any]):
         """K線數據回調"""
