@@ -50,8 +50,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <div class="status warning" id="demoState">Demo 尚未連線</div>
   <p class="muted">只連接幣安 Futures Demo 測試環境，不是實盤。伺服器必須先設定 V2_DEMO_ENABLED=true 及 Demo API 密鑰。密鑰只放在伺服器環境變數，不要貼到此頁。</p>
   <button class="secondary" id="demoRefresh">讀取 Demo 狀態</button>
-  <button id="demoAuthorize" disabled>授權 AI 在 Demo 下單</button>
-  <button class="secondary" id="demoRevoke" disabled>撤銷 Demo 下單授權</button>
+  <button id="demoAuthorize" disabled>授權並啟動 Demo 自動交易</button>
+  <button class="secondary" id="demoRevoke" disabled>停止並撤銷 Demo 授權</button>
   <button id="demoEvaluate" disabled>執行一次 AI 分析並提交 Demo 訂單</button>
   <pre id="demoResult">Demo 預設關閉，且授權預設為關閉。</pre>
 </div>
@@ -79,12 +79,13 @@ async function refreshDemo(){
     $("demoResult").textContent=data.reason||"請先在伺服器端完成 Demo 設定。";
     return;
   }
-  $("demoState").textContent=data.authorized?"Demo 已授權":"Demo 未授權";
+  const automation=data.automation||{};
+  $("demoState").textContent=automation.running?"Demo 自動交易運行中":(data.authorized?"Demo 已授權，未運行":"Demo 未授權");
   $("demoAuthorize").disabled=!!data.authorized;
   $("demoRevoke").disabled=!data.authorized;
-  $("demoEvaluate").disabled=!data.authorized||!data.tradable;
+  $("demoEvaluate").disabled=!data.authorized||!data.tradable||!!automation.running;
   const a=data.account||{};
-  $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled);
+  $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled)+"\n自動掃描："+String(automation.symbols||[])+" / "+String(automation.interval_seconds||0)+" 秒\n最近結果："+JSON.stringify(automation.last_results||{});
 }
 $("connect").onclick=async()=>{
   bearer=$("token").value.trim();
@@ -101,7 +102,7 @@ $("evaluate").onclick=async()=>{
 };
 $("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
 $("demoAuthorize").onclick=async()=>{
-  if(!window.confirm("確認授權 AI 在幣安 Futures Demo 測試帳戶提交訂單？這不是實盤，但會產生測試交易。"))return;
+  if(!window.confirm("確認啟動 AI 在幣安 Futures Demo 測試帳戶自動分析與下單？這不是實盤，但會持續產生測試交易，直到停止或撤銷授權。"))return;
   try{await api("/api/v2/demo/authorize",{method:"POST",body:JSON.stringify({authorized:true})});await refreshDemo();}
   catch(e){$("demoResult").textContent=e.message;}
 };
