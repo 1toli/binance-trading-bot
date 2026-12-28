@@ -150,7 +150,8 @@ class BinanceFuturesDemoExecution:
 
     async def reconcile_account(self, symbol: str | None = None) -> dict[str, Any]:
         account = await self._request("GET", "/fapi/v2/account", signed=True)
-        orders = await self._request("GET", "/fapi/v1/openOrders", signed=True)
+        orders = await self._request("GET", "/fapi/v1/openOrders",
+                                    {"symbol": symbol.upper()} if symbol else {}, signed=True)
         algo_orders = await self._request("GET", "/fapi/v1/openAlgoOrders",
                                           {"symbol": symbol.upper()} if symbol else {}, signed=True)
         position_mode = await self._request("GET", "/fapi/v1/positionSide/dual", signed=True)
@@ -165,6 +166,8 @@ class BinanceFuturesDemoExecution:
             raise BinanceDemoExecutionError("Daily income history is truncated; risk context cannot be trusted")
         if len(recent) >= 100:
             raise BinanceDemoExecutionError("Recent order history is truncated; order-rate gate cannot be trusted")
+        pending_order_count = sum(1 for order in recent
+                                  if order.get("status") in {"NEW", "PARTIALLY_FILLED"})
         daily_pnl = sum((Decimal(x.get("income", "0")) for x in income
                          if x.get("incomeType") in {"REALIZED_PNL", "COMMISSION", "FUNDING_FEE"}), Decimal("0"))
         return {
@@ -181,6 +184,7 @@ class BinanceFuturesDemoExecution:
             "openOrders": orders,
             "openAlgoOrders": algo_orders,
             "recentOrderCount": len(recent),
+            "pendingOrderCount": pending_order_count,
             "dailyRealizedPnl": str(daily_pnl),
         }
 
