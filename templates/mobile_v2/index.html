@@ -45,10 +45,20 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <button id="evaluate">執行 AI 分析（紙面模式）</button>
   <pre id="result">等待操作…</pre>
 </div>
+<div class="card">
+  <h3 style="margin:0">幣安 Futures Demo 測試交易</h3>
+  <div class="status warning" id="demoState">Demo 尚未連線</div>
+  <p class="muted">只連接幣安 Futures Demo 測試環境，不是實盤。伺服器必須先設定 V2_DEMO_ENABLED=true 及 Demo API 密鑰。密鑰只放在伺服器環境變數，不要貼到此頁。</p>
+  <button class="secondary" id="demoRefresh">讀取 Demo 狀態</button>
+  <button id="demoAuthorize" disabled>授權 AI 在 Demo 自動下單</button>
+  <button class="secondary" id="demoRevoke" disabled>撤銷 Demo 下單授權</button>
+  <button id="demoEvaluate" disabled>AI 分析並在 Demo 執行</button>
+  <pre id="demoResult">Demo 預設關閉，且授權預設為關閉。</pre>
+</div>
 <script>
 let bearer="";
 const $=id=>document.getElementById(id);
-async function api(path, options={}){
+async function api(path,options={}){
   const response=await fetch(path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+bearer,"Content-Type":"application/json"}});
   const data=await response.json().catch(()=>({detail:"伺服器回應格式錯誤"}));
   if(!response.ok)throw new Error(data.detail||("HTTP "+response.status));
@@ -61,12 +71,6 @@ async function refresh(){
   $("pnl").textContent=(a.realized_pnl||"0")+" USDT";
   $("positions").textContent="持倉："+JSON.stringify(a.open_positions||{});
 }
-$("connect").onclick=async()=>{
-  bearer=$("token").value.trim();
-  try{await refresh();await refreshDemo();$("result").textContent="已連線。PAPER 與 Demo 為分離環境。";}
-  catch(e){$("result").textContent=e.message;}
-};
-
 async function refreshDemo(){
   const data=await api("/api/v2/demo/status");
   if(!data.enabled){
@@ -82,6 +86,19 @@ async function refreshDemo(){
   const a=data.account||{};
   $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled);
 }
+$("connect").onclick=async()=>{
+  bearer=$("token").value.trim();
+  try{await refresh();await refreshDemo();$("result").textContent="已連線。PAPER 與 Demo 為分離環境。";}
+  catch(e){$("result").textContent=e.message;}
+};
+$("evaluate").onclick=async()=>{
+  $("evaluate").disabled=true;$("result").textContent="AI 分析中…";
+  try{
+    const data=await api("/api/v2/evaluate",{method:"POST",body:JSON.stringify({symbol:$("symbol").value.trim().toUpperCase(),proposed_notional:$("notional").value})});
+    $("result").textContent=JSON.stringify(data,null,2);await refresh();
+  }catch(e){$("result").textContent="執行未完成："+e.message;}
+  finally{$("evaluate").disabled=false;}
+};
 $("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
 $("demoAuthorize").onclick=async()=>{
   if(!window.confirm("確認授權 AI 在幣安 Futures Demo 測試帳戶自動提交訂單？這不是實盤，但會產生測試交易。"))return;
@@ -98,14 +115,6 @@ $("demoEvaluate").onclick=async()=>{
     const data=await api("/api/v2/demo/evaluate",{method:"POST",body:JSON.stringify({symbol:$("symbol").value.trim().toUpperCase(),proposed_notional:$("notional").value})});
     $("demoResult").textContent=JSON.stringify(data,null,2);await refreshDemo();
   }catch(e){$("demoResult").textContent="Demo 執行未完成："+e.message;await refreshDemo().catch(()=>{});}
-};
-\n$("evaluate").onclick=async()=>{
-  $("evaluate").disabled=true;$("result").textContent="AI 分析中…";
-  try{
-    const data=await api("/api/v2/evaluate",{method:"POST",body:JSON.stringify({symbol:$("symbol").value.trim().toUpperCase(),proposed_notional:$("notional").value})});
-    $("result").textContent=JSON.stringify(data,null,2);await refresh();
-  }catch(e){$("result").textContent="執行未完成："+e.message;}
-  finally{$("evaluate").disabled=false;}
 };
 </script>
 </body>
