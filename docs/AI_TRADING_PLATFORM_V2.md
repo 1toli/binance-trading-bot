@@ -38,6 +38,8 @@
 - src/platform_v2/binance_demo_risk_context.py：Demo 账户/仓位/日内损益/近一分钟订单数风险上下文
 - src/platform_v2/audit.py：SQLite 审计记录及敏感字段递归脱敏
 - src/platform_v2/orchestrator.py：分析、风控、幂等提交和异常审计编排
+- src/platform_v2/runtime.py：paper-only 依赖组装
+- src/platform_v2/web.py + templates/mobile_v2/index.html：带 Bearer 密码保护的手机纸面交易后台
 - 后续 API/UI：src/api/v2/、templates/mobile_v2/
 
 ## 交付阶段
@@ -50,4 +52,14 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前仍未完成 WebSocket 实时行情、持久化订单状态机、完整保护止损/止盈流程、API 路由和手机 UI；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前仍未完成 WebSocket 实时行情、持久化订单状态机、完整保护止损/止盈流程、Demo 模式手机端切换和部署验证；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
+
+
+## Paper 模式启动
+安装项目运行依赖后，在环境变量中设置 `ANTHROPIC_API_KEY` 和至少 24 字符的随机 `V2_DASHBOARD_TOKEN`。可选设置 `V2_MAX_POSITION_NOTIONAL`、`V2_MAX_DAILY_LOSS`、`V2_MAX_LEVERAGE`、`V2_PAPER_BALANCE`、`V2_PAPER_LEVERAGE`、`V2_AUDIT_PATH`。然后运行：
+
+```bash
+uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
+```
+
+手机打开服务地址后输入 `V2_DASHBOARD_TOKEN`。该入口只会创建 paper runtime，代码不接受 Binance 下单密钥，也不会发送真实订单。部署时必须通过 HTTPS 访问并保护环境变量。
