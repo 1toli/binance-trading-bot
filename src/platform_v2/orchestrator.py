@@ -30,6 +30,8 @@ class TradingOrchestrator:
     async def evaluate_and_execute(self, *, symbol: str, proposed_notional: Decimal) -> dict[str, Any]:
         if not symbol or not isinstance(proposed_notional, Decimal) or not proposed_notional.is_finite() or proposed_notional <= 0:
             return {"status": "rejected", "action": "HOLD", "reason": "Invalid symbol or proposed notional"}
+        submission_started = False
+        client_order_id = ""
         try:
             snapshot = await self.market.snapshot(symbol, self.intervals)
             snapshot.validate()
@@ -51,19 +53,21 @@ class TradingOrchestrator:
                 return {"status": "rejected", "action": "HOLD", "reason": "Only entry actions are executable here"}
             fingerprint = decision.input_fingerprint or snapshot.observed_at.isoformat()
             digest = hashlib.sha256(f"{symbol}|{fingerprint}|{result.action.value}".encode()).hexdigest()[:32]
+            client_order_id = f"v2_{digest}"
+            submission_started = True  # network failures can leave exchange outcome unknown
             order = await self.execution.submit_entry(
                 symbol=symbol,
                 side="BUY" if result.action == TradeAction.LONG else "SELL",
                 notional=str(result.allowed_notional),
-                client_order_id=f"v2_{digest}",
+                client_order_id=client_order_id,
             )
             await self.audit.record("entry_submission_result", {
-                "symbol": symbol, "client_order_id": f"v2_{digest}",
+                "symbol": symbol, "client_order_id": client_order_id,
                 "result": dict(order),
             })
             return {"status": "submitted", "action": result.action.value,
                     "allowed_notional": str(result.allowed_notional),
-                    "client_order_id": f"v2_{digest}", "exchange_result": dict(order)}
+                    "client_order_id": client_order_id, "exchange_result": dict(order)}
         except Exception as exc:
             # Never leak credentials or exception payloads into client responses.
             try:
@@ -72,5 +76,9 @@ class TradingOrchestrator:
                 })
             except Exception:
                 pass
+            if submission_started:
+                return {"status": "submission_unknown_reconcile_required",
+                        "client_order_id": client_order_id,
+                        "reason": "Order outcome is uncertain; reconcile exchange orders before retrying"}
             return {"status": "error", "action": "HOLD",
-                    "reason": "Analysis or execution pipeline failed; no new entry was authorized"}
+                    "reason": "Analysis pipeline failed; no new entry was submitted"}
