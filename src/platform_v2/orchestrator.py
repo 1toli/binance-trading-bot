@@ -79,6 +79,11 @@ class TradingOrchestrator:
                 close_digest = hashlib.sha256(
                     f"{symbol}|{fingerprint}|{position_fingerprint}|CLOSE".encode()
                 ).hexdigest()[:32]
+                final_context = await self.risk_context.build(snapshot, str(proposed_notional))
+                if not (final_context.trading_enabled and final_context.user_authorized
+                        and final_context.exchange_connected and final_context.account_reconciled):
+                    return {"status": "rejected", "action": "CLOSE",
+                            "reason": "Exit authorization or account state changed before submission"}
                 client_order_id = f"v2c_{close_digest}"
                 submission_started = True
                 close_order = await self.execution.close_position(
@@ -102,6 +107,12 @@ class TradingOrchestrator:
             })
             if not result.approved:
                 return {"status": "rejected", "action": "HOLD", "reason": result.reason}
+            final_context = await self.risk_context.build(snapshot, str(proposed_notional))
+            final_result = self.risk_gate.evaluate(snapshot, evidence, decision, final_context)
+            if not final_result.approved:
+                return {"status": "rejected", "action": "HOLD",
+                        "reason": "Final pre-submit check: " + final_result.reason}
+            result = final_result
             if result.action not in {TradeAction.LONG, TradeAction.SHORT}:
                 return {"status": "rejected", "action": "HOLD", "reason": "Only entry actions are executable here"}
             fingerprint = decision.input_fingerprint or snapshot.observed_at.isoformat()
