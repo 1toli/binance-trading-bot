@@ -1,0 +1,76 @@
+"""Fail-closed orchestration for one AI-assisted entry evaluation."""
+from __future__ import annotations
+import hashlib
+from decimal import Decimal
+from typing import Any
+from .contracts import TradeAction
+from .ports import (AIAnalysisPort, AuditPort, ExchangeExecutionPort,
+                    MarketDataPort, RiskContextPort, StrategyPort)
+from .risk import RiskGate
+
+class TradingOrchestrator:
+    """Coordinates analysis and entry; adapters own all external I/O.
+
+    This service intentionally has no credential access and never sends secrets
+    to the AI provider. Any upstream exception produces HOLD and is audited.
+    """
+    def __init__(self, *, market: MarketDataPort, strategy: StrategyPort,
+                 ai: AIAnalysisPort, risk_context: RiskContextPort,
+                 risk_gate: RiskGate, execution: ExchangeExecutionPort,
+                 audit: AuditPort, intervals: tuple[str, ...] = ("5m", "15m", "1h")):
+        self.market = market
+        self.strategy = strategy
+        self.ai = ai
+        self.risk_context = risk_context
+        self.risk_gate = risk_gate
+        self.execution = execution
+        self.audit = audit
+        self.intervals = intervals
+
+    async def evaluate_and_execute(self, *, symbol: str, proposed_notional: Decimal) -> dict[str, Any]:
+        if not symbol or not isinstance(proposed_notional, Decimal) or not proposed_notional.is_finite() or proposed_notional <= 0:
+            return {"status": "rejected", "action": "HOLD", "reason": "Invalid symbol or proposed notional"}
+        try:
+            snapshot = await self.market.snapshot(symbol, self.intervals)
+            snapshot.validate()
+            evidence = await self.strategy.evaluate(snapshot)
+            evidence.validate()
+            decision = await self.ai.analyze(snapshot, evidence)
+            decision.validate()
+            context = await self.risk_context.build(symbol, str(proposed_notional))
+            result = self.risk_gate.evaluate(snapshot, evidence, decision, context)
+            await self.audit.record("risk_evaluated", {
+                "symbol": symbol, "action": result.action.value,
+                "approved": result.approved, "reason": result.reason,
+                "allowed_notional": str(result.allowed_notional),
+                "model": decision.model, "confidence": str(decision.confidence),
+            })
+            if not result.approved:
+                return {"status": "rejected", "action": "HOLD", "reason": result.reason}
+            if result.action not in {TradeAction.LONG, TradeAction.SHORT}:
+                return {"status": "rejected", "action": "HOLD", "reason": "Only entry actions are executable here"}
+            fingerprint = decision.input_fingerprint or snapshot.observed_at.isoformat()
+            digest = hashlib.sha256(f"{symbol}|{fingerprint}|{result.action.value}".encode()).hexdigest()[:32]
+            order = await self.execution.submit_entry(
+                symbol=symbol,
+                side="BUY" if result.action == TradeAction.LONG else "SELL",
+                notional=str(result.allowed_notional),
+                client_order_id=f"v2_{digest}",
+            )
+            await self.audit.record("entry_submission_result", {
+                "symbol": symbol, "client_order_id": f"v2_{digest}",
+                "result": dict(order),
+            })
+            return {"status": "submitted", "action": result.action.value,
+                    "allowed_notional": str(result.allowed_notional),
+                    "client_order_id": f"v2_{digest}", "exchange_result": dict(order)}
+        except Exception as exc:
+            # Never leak credentials or exception payloads into client responses.
+            try:
+                await self.audit.record("pipeline_error", {
+                    "symbol": symbol, "error_type": type(exc).__name__,
+                })
+            except Exception:
+                pass
+            return {"status": "error", "action": "HOLD",
+                    "reason": "Analysis or execution pipeline failed; no new entry was authorized"}
