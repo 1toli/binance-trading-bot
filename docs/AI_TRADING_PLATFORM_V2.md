@@ -30,6 +30,7 @@
 - src/platform_v2/decision.py：AI 输出校验与共识
 - src/platform_v2/risk.py：确定性风控门
 - src/platform_v2/binance_market_data.py：Binance USD-M 公共 REST 行情快照适配器（测试网/主网行情域名）
+- src/platform_v2/binance_market_stream.py：可重连公共 WebSocket 行情流（K 线与标记价格）
 - src/platform_v2/strategy.py：闭合 K 线多周期 EMA 趋势策略
 - src/platform_v2/anthropic_analyst.py：Anthropic 结构化分析适配器
 - src/platform_v2/paper_execution.py：本地纸面合约执行器（幂等、加仓、reduce-only 减仓、日内已实现盈亏）
@@ -52,7 +53,7 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前仍未完成 WebSocket 实时行情、持久化订单状态机、完整保护止损/止盈流程、Demo 模式手机端切换和部署验证；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前 WebSocket 流适配器已建立，但尚未接入统一行情快照与重连后补数流程；另未完成持久化订单状态机、完整保护止损/止盈流程、Demo 模式手机端切换和部署验证；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
 
 
 ## Paper 模式启动
