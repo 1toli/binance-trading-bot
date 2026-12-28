@@ -11,6 +11,9 @@ class FakeExecution:
     async def prepare_symbol(self, *, symbol, leverage):
         return {"symbol": symbol, "prepared": True}
 
+    async def maintain_protection(self, **kwargs):
+        return {}
+
 
 class FakeOrchestrator:
     async def evaluate_and_execute(self, *, symbol, proposed_notional):
