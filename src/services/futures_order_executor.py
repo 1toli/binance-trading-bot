@@ -210,6 +210,12 @@ class FuturesOrderExecutor:
                     "Could not reconcile protective order %s for %s: %s",
                     order_id, symbol, exc,
                 )
+        missing_roles = [role for role, order_id in ids.items() if order_id is not None and role not in states]
+        if missing_roles:
+            raise RuntimeError(
+                f"Protective order status is unknown for {symbol}: {', '.join(missing_roles)}"
+            )
+
         filled_roles = [role for role, status in states.items() if status == "FILLED"]
         if not filled_roles:
             return False
@@ -219,15 +225,19 @@ class FuturesOrderExecutor:
             order_id for role, order_id in ids.items()
             if order_id is not None and role not in filled_roles
         ]
-        await self.cancel_protective_orders(symbol, sibling_ids)
+        if not await self.cancel_protective_orders(symbol, sibling_ids):
+            raise RuntimeError(
+                f"Protective sibling cancellation is unconfirmed for {symbol}; "
+                "manual reconciliation is required."
+            )
         logger.warning(
             "Protective trigger filled for %s (%s); sibling cancellation requested",
             symbol, ", ".join(filled_roles),
         )
         return True
 
-    async def cancel_protective_orders(self, symbol: str, order_ids) -> None:
-        """Cancel sibling triggers and verify uncertain cancellation outcomes."""
+    async def cancel_protective_orders(self, symbol: str, order_ids) -> bool:
+        """Cancel sibling triggers; return False unless every cancellation is confirmed."""
         unresolved = []
         for order_id in order_ids:
             if order_id is None:
@@ -252,6 +262,8 @@ class FuturesOrderExecutor:
                 "Protective sibling cancellation is unconfirmed for %s: %s",
                 symbol, "; ".join(unresolved),
             )
+            return False
+        return True
 
     async def execute_order(self, order: Order) -> list:
         """风险验证、数量精度校验后，向 Futures Demo 提交订单。"""
