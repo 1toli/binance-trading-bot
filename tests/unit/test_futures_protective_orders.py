@@ -148,3 +148,55 @@ async def test_cleanup_verifies_order_remains_open_after_cancel_error(
     await FuturesOrderExecutor().cancel_protective_orders("BTCUSDT", [701])
 
     assert "still open after cancel error" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_filled_stop_cancels_take_profit_sibling(demo_settings, monkeypatch):
+    lookup = AsyncMock(return_value={"status": "FILLED", "orderId": 801})
+    cancel = AsyncMock(return_value={"status": "CANCELED"})
+    monkeypatch.setattr(binance_futures_client, "get_order", lookup)
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+
+    filled = await FuturesOrderExecutor().reconcile_protective_order_pair(
+        "BTCUSDT", 801, 802
+    )
+
+    assert filled is True
+    assert lookup.await_count == 2
+    cancel.assert_awaited_once_with("BTCUSDT", 802)
+
+
+@pytest.mark.asyncio
+async def test_filled_take_profit_cancels_stop_loss_sibling(demo_settings, monkeypatch):
+    lookup = AsyncMock(side_effect=[
+        {"status": "NEW", "orderId": 811},
+        {"status": "FILLED", "orderId": 812},
+    ])
+    cancel = AsyncMock(return_value={"status": "CANCELED"})
+    monkeypatch.setattr(binance_futures_client, "get_order", lookup)
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+
+    filled = await FuturesOrderExecutor().reconcile_protective_order_pair(
+        "BTCUSDT", 811, 812
+    )
+
+    assert filled is True
+    cancel.assert_awaited_once_with("BTCUSDT", 811)
+
+
+@pytest.mark.asyncio
+async def test_no_filled_trigger_does_not_cancel_either_order(demo_settings, monkeypatch):
+    lookup = AsyncMock(side_effect=[
+        {"status": "NEW", "orderId": 821},
+        {"status": "NEW", "orderId": 822},
+    ])
+    cancel = AsyncMock()
+    monkeypatch.setattr(binance_futures_client, "get_order", lookup)
+    monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
+
+    filled = await FuturesOrderExecutor().reconcile_protective_order_pair(
+        "BTCUSDT", 821, 822
+    )
+
+    assert filled is False
+    cancel.assert_not_awaited()
