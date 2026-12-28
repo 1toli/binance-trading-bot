@@ -32,4 +32,5 @@ class PaperRiskContextProvider:
             user_authorized=True,  # paper mode is isolated from live credentials
             exchange_connected=True,
             account_reconciled=True,
+            available_balance=self.execution.balance,
         )
