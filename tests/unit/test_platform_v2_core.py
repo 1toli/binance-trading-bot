@@ -142,3 +142,12 @@ def test_risk_gate_rejects_new_entry_when_existing_position_is_unprotected():
     result = RiskGate(limits).evaluate(snapshot, strategy, ai, bad)
     assert not result.approved
     assert "lacks verified stop-loss/take-profit" in result.reason
+
+
+
+def test_risk_gate_blocks_entry_while_exchange_order_is_pending():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    pending = RiskContext(**{**context.__dict__, "pending_orders": True})
+    result = RiskGate(limits).evaluate(snapshot, strategy, ai, pending)
+    assert not result.approved
+    assert "exchange order is still pending" in result.reason
