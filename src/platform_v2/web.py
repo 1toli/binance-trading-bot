@@ -156,10 +156,23 @@ def create_app() -> FastAPI:
         runtime: DemoRuntime | None = request.app.state.demo_runtime
         if runtime is None:
             raise HTTPException(status_code=409, detail="Futures Demo is disabled on the server")
-        runtime.risk_context.user_authorized = payload.authorized
         if payload.authorized:
-            await runtime.automation.start()
+            try:
+                for symbol in runtime.automation.symbols:
+                    await runtime.execution.prepare_symbol(
+                        symbol=symbol, leverage=runtime.risk_context.leverage,
+                    )
+                runtime.risk_context.user_authorized = True
+                await runtime.automation.start()
+            except Exception as exc:
+                runtime.risk_context.user_authorized = False
+                raise HTTPException(
+                    status_code=409,
+                    detail="Demo account preparation failed; no autonomous trading was started: "
+                           + type(exc).__name__,
+                ) from exc
         else:
+            runtime.risk_context.user_authorized = False
             await runtime.automation.stop()
         await runtime.audit.record("demo_user_authorization_changed", {
             "authorized": payload.authorized,
