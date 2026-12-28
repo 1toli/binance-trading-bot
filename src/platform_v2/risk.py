@@ -19,6 +19,7 @@ class RiskContext:
     exchange_connected: bool
     account_reconciled: bool
     available_balance: Decimal | None = None
+    protection_verified: bool = True
 
 @dataclass(frozen=True)
 class RiskResult:
@@ -83,6 +84,8 @@ class RiskGate:
             return reject(f"Decision validation failed: {exc}")
         if action not in {TradeAction.LONG, TradeAction.SHORT}:
             return reject("No valid entry consensus")
+        if context.current_position_notional > 0 and not context.protection_verified:
+            return reject("Existing position lacks verified stop-loss/take-profit protection")
         if context.proposed_notional <= 0 or context.current_position_notional < 0:
             return reject("Position notionals are invalid")
         remaining = self.limits.max_position_notional - context.current_position_notional
