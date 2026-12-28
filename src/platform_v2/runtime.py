@@ -53,7 +53,7 @@ async def create_paper_runtime(*, anthropic_api_key: str,
                                audit_path: str = "data/platform_v2_audit.sqlite3",
                                intervals: tuple[str, ...] = ("5m", "15m", "1h")) -> PaperRuntime:
     """Create a paper-only pipeline. No Binance order credentials are accepted."""
-    market = BinanceUsdMFuturesMarketData(testnet=True)
+    market = BinanceUsdMFuturesMarketData(testnet=False)
     execution = PaperExecutionAdapter(starting_balance=starting_balance, leverage=leverage)
     context = PaperRiskContextProvider(execution=execution, leverage=leverage, trading_enabled=True)
     audit = SQLiteAuditLog(audit_path)
