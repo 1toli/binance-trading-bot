@@ -99,10 +99,10 @@ class TradingOrchestrator:
                                 "action": result.action.value,
                                 "client_order_id": client_order_id,
                                 "reason": "Entry may be open but both protective orders were not verified; inspect Demo account immediately"}
-                elif order_status not in {"NEW", "PENDING_NEW"}:
-                    return {"status": "entry_not_confirmed",
+                else:
+                    return {"status": "entry_pending_reconcile_required",
                             "client_order_id": client_order_id,
-                            "reason": "Exchange did not confirm a fill; reconcile before retrying"}
+                            "reason": "Entry fill is not confirmed and protection is not installed; reconcile exchange state before retrying"}
             return {"status": "submitted", "action": result.action.value,
                     "allowed_notional": str(result.allowed_notional),
                     "client_order_id": client_order_id, "exchange_result": dict(order),
