@@ -138,7 +138,8 @@ def create_app() -> FastAPI:
             return {"mode": "FUTURES_DEMO", "enabled": False, "authorized": False,
                     "tradable": False, "reason": "Demo is disabled; no exchange orders can be sent"}
         account = await runtime.execution.reconcile_account()
-        return {"mode": "FUTURES_DEMO", "enabled": True, "authorized": True,
+        return {"mode": "FUTURES_DEMO", "enabled": True,
+                "authorized": runtime.risk_context.user_authorized,
                 "tradable": bool(account.get("canTrade")) and account.get("reconciled") is True,
                 "account": account}
 
