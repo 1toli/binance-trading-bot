@@ -16,11 +16,20 @@ import threading
 from src.config import settings
 from src.logger import logger
 from src.services.runtime_settings import runtime_settings
-from src.services.binance_futures_client import binance_futures_client
+from src.services.binance_futures_client import (
+    binance_futures_client,
+    binance_futures_live_client,
+)
+
+def _active_futures_client():
+    """Use one consistent account/environment for Futures reads."""
+    return binance_futures_client if settings.BINANCE_TESTNET else binance_futures_live_client
+
 from src.services.risk_manager import risk_management_system, Order
 from src.services.futures_order_executor import futures_order_executor
 from src.services.fault_tolerance import fault_tolerant_engine
 from src.services.audit_logger import audit_logger
+from src.services.ai_service import ai_service
 from src.services.monitoring import metrics_collector
 
 from .data_engine import DataEngine, SubscriptionConfig
@@ -110,6 +119,9 @@ class Position:
     entry_time: datetime
     stop_loss: Optional[Decimal] = None
     take_profit: Optional[Decimal] = None
+    stop_loss_order_id: Optional[str] = None
+    take_profit_order_id: Optional[str] = None
+    protective_orders_ready: bool = False
 
 
 class TradingEngine:
@@ -151,6 +163,9 @@ class TradingEngine:
         # 訂單冪等性：記錄最近處理過的訂單，防止重複下單
         self._recent_orders: Dict[str, datetime] = {}  # symbol -> last_order_time
         self._order_cooldown_seconds: int = 30  # 同一 symbol 最少間隔秒數
+        # Cache AI confirmations briefly so each symbol does not incur an LLM call on every tick.
+        self._ai_decision_cache: Dict[str, Dict[str, Any]] = {}
+        self._ai_decision_interval_seconds: int = 300
 
         # 賬戶信息
         self._account_balance: Decimal = Decimal("0")
@@ -204,6 +219,7 @@ class TradingEngine:
             self.data_engine.on_kline(self._on_kline)
             self.data_engine.on_signal(self._on_signal)
             self.data_engine.on_error(self._on_error)
+            self.data_engine.on_account(self._on_private_account_reconciled)
 
             # 啟動數據引擎
             await self.data_engine.start()
@@ -463,6 +479,20 @@ class TradingEngine:
 
     # ==================== 數據回調 ====================
 
+    async def _on_private_account_reconciled(self, data: Dict[str, Any]):
+        """Rebuild local Futures positions after a private-stream reconnect snapshot."""
+        if runtime_settings.dry_run or data.get("event") != "REST_RECONCILIATION":
+            return
+        try:
+            await self.sync_positions_manual()
+            await self._update_account_info()
+        except Exception as exc:
+            logger.critical(
+                "Private-stream recovery snapshot could not be applied; disabling new entries: %s",
+                exc,
+            )
+            await runtime_settings.set_trading_enabled(False, changed_by="private_stream_recovery_guard")
+
     async def _on_kline(self, data: Dict[str, Any]):
         """K線數據回調"""
         symbol = data.get('symbol')
@@ -482,6 +512,47 @@ class TradingEngine:
         # Debug: 記錄所有收到的信號
         logger.info(f"📊 Signal received: {symbol} dir={direction} str={strength:.3f}")
         
+        # Replace the lightweight raw composite with the registered multi-strategy ensemble.
+        interval = str(signal.get("interval") or "15m")
+        try:
+            features = await self.data_engine.get_features(symbol, interval=interval)
+            current_price_for_strategy = float(
+                signal.get("price") or self.data_engine.get_latest_price(symbol) or 0
+            )
+            if features is None or len(features) < 50 or current_price_for_strategy <= 0:
+                logger.info("Strategy ensemble skipped %s: feature data unavailable for %s", symbol, interval)
+                return
+            local_position = self._positions.get(symbol)
+            signed_position = 0.0
+            if local_position:
+                signed_position = 1.0 if local_position.side == "LONG" else -1.0
+            aggregated = await self.strategy_engine.generate_signals(
+                symbol=symbol,
+                features=features,
+                current_price=current_price_for_strategy,
+                position=signed_position,
+            )
+            signal = {
+                **signal,
+                "direction": int(aggregated.direction),
+                "strength": float(aggregated.strength),
+                "confidence": float(aggregated.confidence),
+                "strategy": "multi_strategy_ensemble",
+                "contributing_strategies": list(aggregated.contributing_strategies or []),
+                "recommendation": aggregated.recommendation,
+                "regime": (aggregated.regime_analysis.regime.value if aggregated.regime_analysis else None),
+                "ensemble_metadata": aggregated.metadata,
+            }
+            direction = signal["direction"]
+            strength = signal["strength"]
+            logger.info(
+                "Strategy ensemble: %s interval=%s direction=%s strength=%.3f confidence=%.3f strategies=%s",
+                symbol, interval, direction, strength, signal["confidence"], signal["contributing_strategies"],
+            )
+        except Exception as exc:
+            logger.warning("Strategy ensemble failed closed for %s: %s", symbol, type(exc).__name__)
+            return
+
         # 獲取當前價格用於虛擬交易
         current_price = signal.get('price', 0)
         if current_price == 0 and symbol in self._positions:
@@ -504,8 +575,97 @@ class TradingEngine:
             logger.debug(f"Signal too weak: {strength:.3f} < {self.config.min_signal_strength}")
             return
 
-        # 處理信號
+        # AI must explicitly confirm the quantitative strategy signal before it can reach execution.
+        approved, ai_decision = await self._ai_confirm_signal(symbol, direction, strength, signal)
+        if not approved:
+            logger.info(
+                "AI blocked strategy signal: %s action=%s confidence=%.2f reason=%s",
+                symbol,
+                ai_decision.get("action", "HOLD"),
+                float(ai_decision.get("confidence", 0)),
+                ai_decision.get("reason", "not confirmed"),
+            )
+            return
+
+        signal = dict(signal)
+        signal["ai_decision"] = ai_decision
+        logger.info(
+            "AI confirmed signal: %s action=%s confidence=%.2f",
+            symbol, ai_decision["action"], ai_decision["confidence"]
+        )
         await self._process_signal(symbol, direction, strength, signal)
+
+    async def _ai_confirm_signal(
+        self, symbol: str, direction: int, strength: float, signal: Dict[str, Any]
+    ) -> tuple[bool, Dict[str, Any]]:
+        """Use Claude to confirm, never reverse, the existing strategy direction."""
+        hold = {"action": "HOLD", "confidence": 0.0, "reason": "AI confirmation unavailable"}
+        if direction == 0:
+            return False, {**hold, "reason": "Strategy has no directional signal"}
+        if not ai_service._enabled or ai_service._client is None:
+            return False, {**hold, "reason": "AI service is disabled; automated execution fails closed"}
+
+        now = datetime.utcnow()
+        cache_key = "{}:{}".format(symbol, signal.get("interval", "15m"))
+        cached = self._ai_decision_cache.get(cache_key)
+        strategy_action = "LONG" if direction > 0 else "SHORT"
+        if cached:
+            age = (now - cached["timestamp"]).total_seconds()
+            if age < self._ai_decision_interval_seconds:
+                decision = cached["decision"]
+                return (
+                    decision.get("action") == strategy_action
+                    and float(decision.get("confidence", 0)) >= 0.70,
+                    decision,
+                )
+
+        try:
+            candles = await _active_futures_client().get_klines(symbol, interval="5m", limit=80)
+            closed = candles[:-1] if len(candles) > 1 else candles
+            closes = [float(row[4]) for row in closed]
+            volumes = [float(row[5]) for row in closed]
+            if len(closes) < 55:
+                return False, {**hold, "reason": "Not enough closed candles for AI review"}
+            changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+            gains = [max(value, 0.0) for value in changes[-14:]]
+            losses = [max(-value, 0.0) for value in changes[-14:]]
+            avg_gain = sum(gains) / 14
+            avg_loss = sum(losses) / 14
+            rsi = 100.0 if avg_loss == 0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+            average_volume = sum(volumes[-21:-1]) / 20
+            snapshot = {
+                "symbol": symbol,
+                "interval": "5m",
+                "closed_candles_only": True,
+                "last_closed_price": closes[-1],
+                "sma_20": sum(closes[-20:]) / 20,
+                "sma_50": sum(closes[-50:]) / 50,
+                "rsi_14": round(rsi, 2),
+                "last_volume": volumes[-1],
+                "average_volume_20": average_volume,
+                "volume_ratio": volumes[-1] / average_volume if average_volume else None,
+                "recent_closes": closes[-10:],
+                "strategy_signal": {
+                    "direction": strategy_action,
+                    "strength": float(strength),
+                    "confidence": float(signal.get("confidence", 0.0)),
+                    "source": signal.get("strategy", "strategy_engine"),
+                    "contributing_strategies": signal.get("contributing_strategies", []),
+                },
+                "current_position": self._positions.get(symbol).side if symbol in self._positions else "FLAT",
+            }
+            decision = await ai_service.generate_trade_decision(snapshot)
+            self._ai_decision_cache[cache_key] = {"timestamp": now, "decision": decision}
+            approved = (
+                decision.get("action") == strategy_action
+                and float(decision.get("confidence", 0)) >= 0.70
+            )
+            return approved, decision
+        except Exception as exc:
+            logger.warning("AI confirmation failed closed for %s: %s", symbol, type(exc).__name__)
+            failed = {**hold, "reason": "Market data or AI confirmation failed"}
+            self._ai_decision_cache[cache_key] = {"timestamp": now, "decision": failed}
+            return False, failed
 
     async def _on_error(self, error: Dict[str, Any]):
         """錯誤回調"""
@@ -541,7 +701,7 @@ class TradingEngine:
             if not price:
                 # 嘗試從 Binance 獲取價格
                 try:
-                    ticker = await binance_futures_client.get_ticker_price(symbol)
+                    ticker = await _active_futures_client().get_ticker_price(symbol)
                     price = Decimal(str(ticker.get('price', 0)))
                 except:
                     return
@@ -698,6 +858,19 @@ class TradingEngine:
         """開倉（線程安全）"""
         async with self._position_lock:
             try:
+                if not runtime_settings.trading_enabled:
+                    logger.warning("New entry blocked: runtime trading switch is disabled")
+                    return
+
+                if not runtime_settings.dry_run:
+                    stream_status = self.data_engine.get_status()
+                    if not stream_status.get("market_connected") or not stream_status.get("market_data_fresh"):
+                        logger.critical("New entry blocked: Futures market stream is disconnected or stale")
+                        return
+                    if stream_status.get("private_stream_enabled") and not stream_status.get("private_stream_connected"):
+                        logger.critical("New entry blocked: Futures private user stream is disconnected")
+                        return
+
                 # 🆕 冪等性檢查：防止短時間內重複下單
                 now = datetime.utcnow()
                 last_order_time = self._recent_orders.get(symbol)
@@ -707,6 +880,21 @@ class TradingEngine:
                         logger.warning(
                             f"Order cooldown active for {symbol}: "
                             f"{seconds_since_last:.1f}s < {self._order_cooldown_seconds}s, skipping"
+                        )
+                        return
+
+                # Reconcile every existing live position before allowing
+                # another entry. One unprotected/unknown position blocks all
+                # additional exposure until an operator restores its protection.
+                if not runtime_settings.dry_run:
+                    unsafe_positions = [
+                        item.symbol for item in self._positions.values()
+                        if not item.protective_orders_ready
+                    ]
+                    if unsafe_positions:
+                        logger.critical(
+                            "New entry blocked: positions have unconfirmed protective orders: %s",
+                            ", ".join(sorted(unsafe_positions)),
                         )
                         return
 
@@ -784,7 +972,29 @@ class TradingEngine:
                     # 🆕 記錄訂單時間（冪等性）
                     self._recent_orders[symbol] = datetime.utcnow()
 
-                    # 記錄持倉
+                    stop_loss = executed_price * Decimal("0.98" if side == "LONG" else "1.02")
+                    take_profit = executed_price * Decimal("1.04" if side == "LONG" else "0.96")
+                    protective_ids = {}
+                    protective_ready = runtime_settings.dry_run
+                    if not runtime_settings.dry_run:
+                        try:
+                            protective_ids = await futures_order_executor.place_protective_orders(
+                                symbol=symbol,
+                                position_side=side,
+                                stop_loss=stop_loss,
+                                take_profit=take_profit,
+                                quantity=executed_quantity,
+                            )
+                            protective_ready = True
+                        except Exception as protection_error:
+                            # Keep the filled exposure visible for reconciliation;
+                            # never pretend it has exchange-side protection.
+                            logger.critical(
+                                "Position %s opened but protective orders are NOT confirmed: %s",
+                                symbol, protection_error,
+                            )
+
+                    # Record the filled position and exact exchange trigger IDs.
                     self._positions[symbol] = Position(
                         symbol=symbol,
                         side=side,
@@ -793,8 +1003,11 @@ class TradingEngine:
                         current_price=executed_price,
                         unrealized_pnl=Decimal("0"),
                         entry_time=datetime.utcnow(),
-                        stop_loss=executed_price * Decimal("0.98" if side == "LONG" else "1.02"),
-                        take_profit=executed_price * Decimal("1.04" if side == "LONG" else "0.96")
+                        stop_loss=stop_loss,
+                        take_profit=take_profit,
+                        stop_loss_order_id=protective_ids.get("stop_loss_order_id"),
+                        take_profit_order_id=protective_ids.get("take_profit_order_id"),
+                        protective_orders_ready=protective_ready,
                     )
 
                     async with self._state_lock:
@@ -904,6 +1117,19 @@ class TradingEngine:
                     position.current_price = Decimal(str(exit_price))
                     if remaining_quantity == 0:
                         del self._positions[symbol]
+                        if not runtime_settings.dry_run:
+                            cancellations_confirmed = await futures_order_executor.cancel_protective_orders(
+                                symbol,
+                                [position.stop_loss_order_id, position.take_profit_order_id],
+                            )
+                            if not cancellations_confirmed:
+                                logger.critical(
+                                    "Position closed but protective-order cancellation is unconfirmed for %s; "
+                                    "disabling new entries for manual reconciliation.", symbol,
+                                )
+                                await runtime_settings.set_trading_enabled(
+                                    False, changed_by="closed_position_protection_cleanup_guard"
+                                )
                         logger.info(
                             f"Closed position for {symbol}: {closed_quantity} @ {exit_price}, "
                             f"PnL {realized_pnl_pct:.2%}, Reason: {reason}"
@@ -1029,6 +1255,45 @@ class TradingEngine:
         telegram = get_telegram_notifier()
         
         for symbol, position in list(self._positions.items()):
+            # Exchange-side close-all triggers can fill independently of the
+            # local price loop. Detect that fill, cancel the sibling, and sync
+            # the actual exchange position before making another local decision.
+            if (
+                not runtime_settings.dry_run
+                and settings.BINANCE_TESTNET
+                and (position.stop_loss_order_id or position.take_profit_order_id)
+            ):
+                try:
+                    trigger_filled = await futures_order_executor.reconcile_protective_order_pair(
+                        symbol,
+                        position.stop_loss_order_id,
+                        position.take_profit_order_id,
+                    )
+                    if trigger_filled:
+                        try:
+                            await self.sync_positions_manual()
+                        except Exception as sync_exc:
+                            logger.critical(
+                                "Protective trigger filled but position sync failed for %s: %s",
+                                symbol, sync_exc,
+                            )
+                            await runtime_settings.set_trading_enabled(
+                                False, changed_by="protective_fill_sync_guard"
+                            )
+                        continue
+                except Exception as reconcile_exc:
+                    logger.critical(
+                        "Protective order reconciliation failed for %s; "
+                        "skipping local duplicate close and disabling new entries: %s",
+                        symbol, reconcile_exc,
+                    )
+                    await runtime_settings.set_trading_enabled(
+                        False, changed_by="protective_reconciliation_guard"
+                    )
+                    # Exchange-side triggers may still be active. Do not issue
+                    # a competing local close while their status is unknown.
+                    continue
+
             current_price = self.data_engine.get_latest_price(symbol)
             if current_price is None:
                 continue
@@ -1098,7 +1363,7 @@ class TradingEngine:
                     self._available_balance = Decimal("10000")
                 return
 
-            account = await binance_futures_client.get_account_info()
+            account = await _active_futures_client().get_account_info()
             total = Decimal(str(
                 account.get("totalMarginBalance")
                 or account.get("totalWalletBalance")
@@ -1110,7 +1375,12 @@ class TradingEngine:
             self._account_balance = total
             self._available_balance = available
         except Exception as e:
-            logger.error(f"Failed to update Futures account info: {e}")
+            logger.critical(
+                "Futures account state unavailable; disabling new entries until "
+                "account connectivity is restored: %s", e
+            )
+            await runtime_settings.set_trading_enabled(False, changed_by="account_health_guard")
+            raise
 
     async def _sync_positions_from_binance(self):
         """啟動時從 USDⓈ-M Futures 實際持倉同步，避免使用現貨餘額推斷合約倉位。"""
@@ -1126,7 +1396,13 @@ class TradingEngine:
                 f"updated={len(result.get('updated', []))}"
             )
         except Exception as e:
-            logger.error(f"Failed to sync Futures positions: {e}")
+            logger.critical(
+                "Startup Futures position/protection reconciliation failed; "
+                "engine startup must stop to prevent untracked exposure: %s", e
+            )
+            raise RuntimeError(
+                "Futures position reconciliation failed; automatic trading is blocked."
+            ) from e
 
     async def sync_positions_manual(self) -> Dict[str, Any]:
         """將本地追蹤狀態與 Binance USDⓈ-M Futures 實際持倉同步。"""
@@ -1142,27 +1418,34 @@ class TradingEngine:
         removed: List[Dict[str, Any]] = []
         updated: List[Dict[str, Any]] = []
 
-        mode = await binance_futures_client.get_position_mode()
+        mode = await _active_futures_client().get_position_mode()
         if mode.get("dualSidePosition"):
             raise RuntimeError(
                 "Hedge Mode is not supported by this engine yet; switch the Futures account to One-way Mode."
             )
 
-        remote_positions = await binance_futures_client.get_positions()
+        remote_positions = await _active_futures_client().get_positions()
         remote: Dict[str, Dict[str, Any]] = {}
         tracked_symbols = set(self.config.symbols)
 
         for item in remote_positions:
             symbol = str(item.get("symbol", "")).upper()
             amount = Decimal(str(item.get("positionAmt") or "0"))
-            if not symbol or symbol not in tracked_symbols or amount == 0:
+            if not symbol or amount == 0:
                 continue
+            if symbol not in tracked_symbols:
+                raise RuntimeError(
+                    f"Untracked non-zero Futures position detected for {symbol}; "
+                    "add the symbol to the configured trading universe and reconcile it before startup."
+                )
 
             entry_price = Decimal(str(item.get("entryPrice") or "0"))
             mark_price = Decimal(str(item.get("markPrice") or "0"))
             if entry_price <= 0:
-                logger.warning(f"Skipping Futures position with invalid entry price: {symbol}")
-                continue
+                raise RuntimeError(
+                    f"Futures position {symbol} has an invalid entry price; "
+                    "refusing to start with an untracked position."
+                )
 
             remote[symbol] = {
                 "side": "LONG" if amount > 0 else "SHORT",
@@ -1171,6 +1454,54 @@ class TradingEngine:
                 "current_price": mark_price if mark_price > 0 else entry_price,
                 "unrealized_pnl": Decimal(str(item.get("unRealizedProfit") or "0")),
             }
+
+        # Recover exchange-side close-all triggers after process restart. Only
+        # adopt unambiguous STOP_MARKET / TAKE_PROFIT_MARKET orders that close
+        # the current position side; never guess when duplicates exist.
+        for symbol, data in remote.items():
+            try:
+                open_orders = await _active_futures_client().get_open_orders(symbol)
+            except Exception as exc:
+                logger.critical(
+                    "Could not restore protective orders for %s: %s", symbol, exc
+                )
+                data["protective_orders_ready"] = False
+                continue
+
+            exit_side = "SELL" if data["side"] == "LONG" else "BUY"
+            stop_orders = [
+                order for order in open_orders
+                if str(order.get("type", "")).upper() == "STOP_MARKET"
+                and str(order.get("side", "")).upper() == exit_side
+                and str(order.get("closePosition", "")).lower() == "true"
+                and str(order.get("positionSide", "BOTH")).upper() == "BOTH"
+                and str(order.get("workingType", "MARK_PRICE")).upper() == "MARK_PRICE"
+                and str(order.get("status", "")).upper() == "NEW"
+            ]
+            take_profit_orders = [
+                order for order in open_orders
+                if str(order.get("type", "")).upper() == "TAKE_PROFIT_MARKET"
+                and str(order.get("side", "")).upper() == exit_side
+                and str(order.get("closePosition", "")).lower() == "true"
+                and str(order.get("positionSide", "BOTH")).upper() == "BOTH"
+                and str(order.get("workingType", "MARK_PRICE")).upper() == "MARK_PRICE"
+                and str(order.get("status", "")).upper() == "NEW"
+            ]
+            if len(stop_orders) == 1 and len(take_profit_orders) == 1:
+                data["stop_loss_order_id"] = str(stop_orders[0]["orderId"])
+                data["take_profit_order_id"] = str(take_profit_orders[0]["orderId"])
+                data["stop_loss"] = Decimal(str(stop_orders[0].get("stopPrice") or "0"))
+                data["take_profit"] = Decimal(str(take_profit_orders[0].get("stopPrice") or "0"))
+                data["protective_orders_ready"] = (
+                    data["stop_loss"] > 0 and data["take_profit"] > 0
+                )
+            else:
+                data["protective_orders_ready"] = False
+                logger.critical(
+                    "Protective order recovery incomplete for %s: stop=%s take_profit=%s; "
+                    "automatic new entries must remain blocked until reconciled",
+                    symbol, len(stop_orders), len(take_profit_orders),
+                )
 
         async with self._position_lock:
             for symbol in list(self._positions):
@@ -1193,6 +1524,11 @@ class TradingEngine:
                         current_price=data["current_price"],
                         unrealized_pnl=data["unrealized_pnl"],
                         entry_time=datetime.utcnow(),
+                        stop_loss=data.get("stop_loss"),
+                        take_profit=data.get("take_profit"),
+                        stop_loss_order_id=data.get("stop_loss_order_id"),
+                        take_profit_order_id=data.get("take_profit_order_id"),
+                        protective_orders_ready=data.get("protective_orders_ready", False),
                     )
                     synced.append({
                         "symbol": symbol,
@@ -1220,6 +1556,11 @@ class TradingEngine:
                     })
                 current.current_price = data["current_price"]
                 current.unrealized_pnl = data["unrealized_pnl"]
+                current.stop_loss = data.get("stop_loss")
+                current.take_profit = data.get("take_profit")
+                current.stop_loss_order_id = data.get("stop_loss_order_id")
+                current.take_profit_order_id = data.get("take_profit_order_id")
+                current.protective_orders_ready = data.get("protective_orders_ready", False)
 
         logger.info(
             "USDⓈ-M Futures position sync complete: "

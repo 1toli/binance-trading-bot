@@ -21,7 +21,23 @@ import pandas as pd
 import numpy as np
 
 from src.config import settings
-from src.services.binance_futures_client import binance_futures_client
+from src.services.binance_futures_client import (
+    binance_futures_client,
+    binance_futures_live_client,
+)
+
+def _active_futures_client():
+    """Select account stream and REST client from the configured environment."""
+    return binance_futures_client if settings.BINANCE_TESTNET else binance_futures_live_client
+
+def _private_stream_url(listen_key: str) -> str:
+    """Build the environment-specific USD-M Futures private stream URL."""
+    base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
+    if settings.BINANCE_TESTNET:
+        return f"{base}/ws/{listen_key}"
+    # Live base already ends in /private/ws; append only the listenKey.
+    return f"{base}/{listen_key}"
+
 from src.logger import logger
 from src.features.technical import TechnicalFeatures
 from src.features.feature_store import feature_store
@@ -98,6 +114,7 @@ class DataEngine:
         # 數據緩存（內存）
         self._kline_cache: Dict[str, pd.DataFrame] = {}  # symbol:interval -> DataFrame
         self._latest_prices: Dict[str, float] = {}
+        self._last_market_message_at: Optional[datetime] = None
 
         # 特徵計算
         self.feature_calculator = TechnicalFeatures()
@@ -137,7 +154,7 @@ class DataEngine:
         self._connection_tasks = [asyncio.create_task(self._connect_loop("market"))]
         if self.config.include_depth:
             self._connection_tasks.append(asyncio.create_task(self._connect_loop("public")))
-        if binance_futures_client.api_key and binance_futures_client.api_secret:
+        if _active_futures_client().api_key and _active_futures_client().api_secret:
             self._connection_tasks.append(asyncio.create_task(self._private_connect_loop()))
         else:
             logger.info("Futures private stream disabled: API credentials are not configured")
@@ -170,7 +187,7 @@ class DataEngine:
         self.private_ws = None
         if self.listen_key:
             try:
-                await binance_futures_client.close_listen_key(self.listen_key)
+                await _active_futures_client().close_listen_key(self.listen_key)
             except Exception as exc:
                 logger.warning(f"Could not close Futures listenKey during shutdown: {exc}")
             self.listen_key = None
@@ -208,13 +225,8 @@ class DataEngine:
             keepalive_task = None
             reconcile_task = None
             try:
-                self.listen_key = await binance_futures_client.create_listen_key()
-                base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
-                if settings.BINANCE_TESTNET:
-                    # USD-M Futures Demo uses root + /ws/<listenKey>.
-                    url = f"{base.rstrip('/')}/ws/{self.listen_key}"
-                else:
-                    url = f"{base}?listenKey={self.listen_key}&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE"
+                self.listen_key = await _active_futures_client().create_listen_key()
+                url = _private_stream_url(self.listen_key)
                 logger.info("Connecting to Binance USD-M Futures private user stream")
                 async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
                     self.private_ws = ws
@@ -240,7 +252,7 @@ class DataEngine:
                 self.private_ws = None
                 if self.listen_key:
                     try:
-                        await binance_futures_client.close_listen_key(self.listen_key)
+                        await _active_futures_client().close_listen_key(self.listen_key)
                     except Exception as exc:
                         logger.warning(f"Could not close stale Futures listenKey: {exc}")
                     self.listen_key = None
@@ -255,7 +267,7 @@ class DataEngine:
             if not self._running or not self.listen_key:
                 return
             try:
-                await binance_futures_client.keepalive_listen_key(self.listen_key)
+                await _active_futures_client().keepalive_listen_key(self.listen_key)
             except Exception as exc:
                 logger.error(f"Futures listenKey keepalive failed; reconnecting: {exc}")
                 if self.private_ws:
@@ -265,16 +277,20 @@ class DataEngine:
     async def _reconcile_private_state(self, include_orders: bool = True):
         """Refresh the REST account snapshot and optionally reconcile open orders."""
         try:
-            account = await binance_futures_client.get_account_info()
+            account = await _active_futures_client().get_account_info()
             self._latest_account_snapshot = account
             await self._emit_callback("account", {"event": "REST_RECONCILIATION", "account": account})
             if include_orders:
-                orders = await binance_futures_client.get_open_orders()
+                orders = await _active_futures_client().get_open_orders()
                 self._latest_open_orders = orders
                 await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
             self._private_last_reconciled_at = datetime.utcnow().isoformat()
         except Exception as exc:
-            logger.warning(f"Futures private REST reconciliation failed: {exc}")
+            logger.critical(
+                "Futures private REST reconciliation failed; private stream is not trusted: %s",
+                exc,
+            )
+            raise RuntimeError("Private Futures state reconciliation failed") from exc
 
     async def _private_reconcile_loop(self):
         """Refresh account fields absent from ACCOUNT_UPDATE every minute."""
@@ -286,7 +302,14 @@ class DataEngine:
             cycle += 1
             # Account info is refreshed every minute; all-symbol open orders are
             # reconciled less frequently to avoid unnecessary request weight.
-            await self._reconcile_private_state(include_orders=(cycle % 5 == 0))
+            try:
+                await self._reconcile_private_state(include_orders=(cycle % 5 == 0))
+            except Exception:
+                # A failed REST snapshot means private events may have been missed.
+                # Force the outer connection loop to reconnect and retry a full snapshot.
+                if self.private_ws:
+                    await self.private_ws.close()
+                return
 
     async def _handle_private_message(self, message: str) -> bool:
         """Dispatch private account/order events. Return True to reconnect."""
@@ -447,10 +470,12 @@ class DataEngine:
         while self._running:
             await asyncio.sleep(30)
 
-            if self.state == ConnectionState.CONNECTED:
-                # 檢查最後數據時間
-                # 如果超過 1 分鐘沒有數據，可能連接有問題
-                pass
+            if self.route_states["market"] == ConnectionState.CONNECTED:
+                last_message = self._last_market_message_at
+                if last_message is None or (datetime.utcnow() - last_message).total_seconds() > 90:
+                    logger.error("Futures market stream is stale; closing socket to force reconnect")
+                    if self.ws:
+                        await self.ws.close()
 
     # ==================== 消息處理 ====================
 
@@ -490,6 +515,8 @@ class DataEngine:
                 is_closed=kline['x']
             )
 
+            # Update market-feed freshness for the trading health guard.
+            self._last_market_message_at = datetime.utcnow()
             # 更新最新價格
             self._latest_prices[symbol] = kline_data.close
 
@@ -598,6 +625,8 @@ class DataEngine:
             signal = self._generate_signal(symbol, signal_features)
 
             if signal:
+                signal["interval"] = interval
+                signal["price"] = float(df.iloc[-1]["close"])
                 await feature_store.store_signal(symbol, signal)
                 await self._emit_callback('signal', signal)
 
@@ -747,7 +776,7 @@ class DataEngine:
     def get_private_status(self) -> Dict[str, Any]:
         """Return cached private account state for authenticated API consumers only."""
         return {
-            "enabled": bool(binance_futures_client.api_key and binance_futures_client.api_secret),
+            "enabled": bool(_active_futures_client().api_key and _active_futures_client().api_secret),
             "connected": self.private_ws is not None,
             "last_event_at": self._private_last_event_at,
             "last_reconciled_at": self._private_last_reconciled_at,
@@ -771,7 +800,12 @@ class DataEngine:
             'cached_symbols': list(self._kline_cache.keys()),
             'latest_prices': self._latest_prices,
             'private_stream_connected': self.private_ws is not None,
-            'private_stream_enabled': bool(binance_futures_client.api_key and binance_futures_client.api_secret)
+            'market_data_fresh': bool(
+                self._last_market_message_at
+                and (datetime.utcnow() - self._last_market_message_at).total_seconds() <= 90
+            ),
+            'last_market_message_at': self._last_market_message_at.isoformat() if self._last_market_message_at else None,
+            'private_stream_enabled': bool(_active_futures_client().api_key and _active_futures_client().api_secret)
         }
 
 

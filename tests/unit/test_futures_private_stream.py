@@ -6,6 +6,7 @@ import pytest
 
 from src.engines.data_engine import DataEngine
 from src.services.binance_futures_client import binance_futures_client
+from src.config import settings
 
 
 @pytest.mark.asyncio
@@ -116,6 +117,7 @@ async def test_listen_key_expired_requests_reconnect():
 
 
 def test_private_status_does_not_expose_credentials(monkeypatch):
+    monkeypatch.setattr(settings, "BINANCE_TESTNET", True)
     monkeypatch.setattr(binance_futures_client, "api_key", "private-key")
     monkeypatch.setattr(binance_futures_client, "api_secret", "private-secret")
     status = DataEngine().get_private_status()

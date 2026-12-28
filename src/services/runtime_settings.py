@@ -34,6 +34,9 @@ class RuntimeSettings:
         self._trading_enabled: bool = settings.TRADING_ENABLED
         self._default_dry_run: bool = settings.DRY_RUN
         self._dry_run: bool = self._default_dry_run
+        # Session-only consent; resets to False on process restart.
+        # This never bypasses the exchange client's live-order safety lock.
+        self._live_ai_authorized: bool = False
 
         # 變更歷史記錄
         self._change_history: List[SettingChange] = []
@@ -43,16 +46,24 @@ class RuntimeSettings:
         self._callbacks: Dict[str, List[Callable]] = {
             "trading_enabled": [],
             "dry_run": [],
+            "live_ai_authorized": [],
         }
 
         # 鎖（防止並發修改）
         self._lock = asyncio.Lock()
+        # Serialize final entry submission against trading/consent revocation.
+        self._entry_execution_lock = asyncio.Lock()
 
         logger.info(
             f"RuntimeSettings initialized: "
             f"TRADING_ENABLED={self._trading_enabled}, "
             f"DRY_RUN={self._dry_run}"
         )
+
+    @property
+    def entry_execution_lock(self):
+        """Lock shared by entry submission and safety-switch revocation."""
+        return self._entry_execution_lock
 
     @property
     def trading_enabled(self) -> bool:
@@ -75,62 +86,74 @@ class RuntimeSettings:
         Returns:
             是否成功修改
         """
-        async with self._lock:
-            if self._trading_enabled == value:
-                logger.debug(f"trading_enabled already set to {value}, no change needed")
-                return True
+        changed = False
+        async with self._entry_execution_lock:
+            async with self._lock:
+                if self._trading_enabled == value:
+                    logger.debug(f"trading_enabled already set to {value}, no change needed")
+                    return True
 
-            old_value = self._trading_enabled
-            self._trading_enabled = value
+                old_value = self._trading_enabled
+                self._trading_enabled = value
+                self._record_change("trading_enabled", old_value, value, changed_by)
+                logger.warning(
+                    f"TRADING_ENABLED changed: {old_value} -> {value} "
+                    f"(by {changed_by})"
+                )
+                changed = True
 
-            # 記錄變更
-            self._record_change("trading_enabled", old_value, value, changed_by)
-
-            logger.warning(
-                f"TRADING_ENABLED changed: {old_value} -> {value} "
-                f"(by {changed_by})"
-            )
-
-            # 觸發回調
+        # Callbacks may acquire engine or execution locks; never await them while
+        # holding the entry lock, otherwise a callback can deadlock order flow.
+        if changed:
             await self._trigger_callbacks("trading_enabled", value)
-
-            return True
+        return True
 
     async def set_dry_run(self, value: bool, changed_by: str = "api") -> bool:
-        """
-        設定模擬模式
+        """Set simulation mode without racing the final order submission."""
+        changed = False
+        async with self._entry_execution_lock:
+            async with self._lock:
+                if self._dry_run == value:
+                    settings.DRY_RUN = value
+                    logger.debug("dry_run already set to %s, no change needed", value)
+                    return True
 
-        Args:
-            value: 新的值
-            changed_by: 變更來源
-
-        Returns:
-            是否成功修改
-        """
-        async with self._lock:
-            if self._dry_run == value:
+                old_value = self._dry_run
+                self._dry_run = value
                 settings.DRY_RUN = value
-                logger.debug(f"dry_run already set to {value}, no change needed")
-                return True
+                self._record_change("dry_run", old_value, value, changed_by)
+                logger.warning(
+                    "DRY_RUN changed: %s -> %s (by %s)",
+                    old_value, value, changed_by,
+                )
+                changed = True
 
-            old_value = self._dry_run
-            self._dry_run = value
-            # Keep static safety checks in the risk manager and Futures client
-            # synchronized with the authenticated runtime setting API.
-            settings.DRY_RUN = value
-
-            # 記錄變更
-            self._record_change("dry_run", old_value, value, changed_by)
-
-            logger.warning(
-                f"DRY_RUN changed: {old_value} -> {value} "
-                f"(by {changed_by})"
-            )
-
-            # 觸發回調
+        # Run callbacks after releasing the entry lock to avoid callback deadlocks.
+        if changed:
             await self._trigger_callbacks("dry_run", value)
+        return True
 
-            return True
+    @property
+    def live_ai_authorized(self) -> bool:
+        return self._live_ai_authorized
+
+    async def set_live_ai_authorized(self, value: bool, changed_by: str = "api") -> bool:
+        """Serialize consent revocation against any final entry submission."""
+        changed = False
+        async with self._entry_execution_lock:
+            async with self._lock:
+                old_value = self._live_ai_authorized
+                if old_value == value:
+                    return True
+                self._live_ai_authorized = value
+                self._record_change("live_ai_authorized", old_value, value, changed_by)
+                logger.warning("LIVE_AI_AUTHORIZATION changed: %s -> %s (by %s)", old_value, value, changed_by)
+                changed = True
+
+        # Run observers after releasing locks to prevent callback/order deadlocks.
+        if changed:
+            await self._trigger_callbacks("live_ai_authorized", value)
+        return True
 
     def _record_change(self, key: str, old_value: Any, new_value: Any, changed_by: str):
         """記錄設定變更"""
@@ -174,6 +197,7 @@ class RuntimeSettings:
         return {
             "trading_enabled": self._trading_enabled,
             "dry_run": self._dry_run,
+            "live_ai_authorized": self._live_ai_authorized,
             # 以下為只讀設定（來自 config.py）
             "testnet": settings.BINANCE_TESTNET,
             "trading_pairs": settings.TRADING_PAIRS,
@@ -200,6 +224,7 @@ class RuntimeSettings:
         """重置為初始化時讀取的配置預設值"""
         self._trading_enabled = settings.TRADING_ENABLED
         self._dry_run = self._default_dry_run
+        self._live_ai_authorized = False
         settings.DRY_RUN = self._default_dry_run
         logger.info("RuntimeSettings reset to defaults from config.py")
 

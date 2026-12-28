@@ -111,6 +111,11 @@ class TradingSettingsResponse(BaseModel):
     max_position_size: float
     max_daily_loss: float
 
+class LiveAIAuthRequest(BaseModel):
+    """Explicit consent to authorize or revoke live AI trade intent."""
+    authorized: bool
+    confirmation: str = ""
+
 
 # ==================== FastAPI 应用 ====================
 
@@ -187,6 +192,14 @@ app.include_router(strategy_router)
 # 掛載 AI 助手路由 (Claude API 整合)
 from src.api.ai_routes import router as ai_router
 app.include_router(ai_router, prefix="/api/v1")
+
+# Read-only AI analysis of live USDⓈ-M Futures market data
+from src.api.ai_market_routes import router as ai_market_router
+app.include_router(ai_market_router, prefix="/api/v1")
+
+# Live account verification is strictly read-only; no order routes are exposed.
+from src.api.live_account_routes import router as live_account_router
+app.include_router(live_account_router, prefix="/api/v1")
 
 # 掛載通知系統路由
 from src.api.notification_routes import router as notification_router
@@ -984,6 +997,32 @@ async def update_trading_settings(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update settings: {str(e)}"
         )
+
+
+@app.get("/api/v1/settings/live-ai-authorization")
+async def get_live_ai_authorization(user: TokenData = Depends(require_scope("trading"))):
+    """Return current session's explicit live-AI authorization state."""
+    return {
+        "authorized": runtime_settings.live_ai_authorized,
+        "execution_enabled": False,
+        "message": "Authorization is recorded for this session; live order execution remains locked."
+    }
+
+
+@app.put("/api/v1/settings/live-ai-authorization")
+async def set_live_ai_authorization(
+    request: LiveAIAuthRequest,
+    user: TokenData = Depends(require_scope("trading"))
+):
+    """Record user consent; this endpoint never unlocks live order execution."""
+    if request.authorized and request.confirmation != "ENABLE_LIVE_AI_TRADING":
+        raise HTTPException(status_code=400, detail="Explicit live-trading confirmation is required.")
+    await runtime_settings.set_live_ai_authorized(request.authorized, changed_by=user.sub)
+    return {
+        "authorized": runtime_settings.live_ai_authorized,
+        "execution_enabled": False,
+        "message": "Authorization recorded. Live order execution is still locked." if request.authorized else "Live AI authorization revoked."
+    }
 
 
 @app.get("/api/v1/settings/trading/history")

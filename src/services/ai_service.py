@@ -444,6 +444,59 @@ class AIService:
 
         return context, sources
 
+    async def generate_trade_decision(self, market_snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a strictly validated AI trade confirmation; fail closed to HOLD."""
+        hold = {"action": "HOLD", "confidence": 0.0, "reason": "AI decision unavailable"}
+        if not self._enabled or self._client is None:
+            return {**hold, "reason": "AI service is disabled"}
+
+        if not await self._check_budget(2500):
+            return {**hold, "reason": "Daily AI token budget exhausted"}
+
+        prompt = (
+            "You are a cautious confirmation layer for a Binance USDT perpetual futures bot. "
+            "Analyze only the supplied closed-candle market snapshot and existing quantitative strategy signal. "
+            "Return exactly one JSON object, no markdown, with keys action, confidence, reason. "
+            "action must be LONG, SHORT, or HOLD. confidence must be a number from 0 to 1. "
+            "Only choose LONG when the supplied strategy direction is LONG and evidence supports it. "
+            "Only choose SHORT when the supplied strategy direction is SHORT and evidence supports it. "
+            "Choose HOLD when evidence is mixed, weak, stale, or insufficient. Never invent data. "
+            "This output is a signal confirmation, not an order instruction.\n\n"
+            + json.dumps(market_snapshot, ensure_ascii=False, default=str)
+        )
+        try:
+            response = await asyncio.to_thread(
+                self._client.messages.create,
+                model=settings.AI_MODEL,
+                max_tokens=300,
+                system="你是严格谨慎的交易信号复核器。宁可观望，不得编造行情数据。只输出JSON。",
+                messages=[{"role": "user", "content": prompt}],
+            )
+            raw = "".join(
+                block.text for block in response.content
+                if getattr(block, "type", None) == "text"
+            ).strip()
+            start, end = raw.find("{"), raw.rfind("}")
+            if start < 0 or end <= start:
+                return {**hold, "reason": "AI returned invalid JSON"}
+            parsed = json.loads(raw[start:end + 1])
+            action = str(parsed.get("action", "HOLD")).upper()
+            confidence = float(parsed.get("confidence", 0))
+            reason = str(parsed.get("reason", "No explanation"))[:500]
+            if action not in {"LONG", "SHORT", "HOLD"}:
+                return {**hold, "reason": "AI returned an unsupported action"}
+            if not 0 <= confidence <= 1:
+                return {**hold, "reason": "AI returned invalid confidence"}
+            usage = getattr(response, "usage", None)
+            if usage:
+                used = int(usage.input_tokens + usage.output_tokens)
+                await self._update_token_usage(used)
+                await self._log_usage("automated_trade_decision", usage.input_tokens, usage.output_tokens)
+            return {"action": action, "confidence": confidence, "reason": reason}
+        except Exception as exc:
+            logger.warning("AI trade decision failed closed: %s", type(exc).__name__)
+            return {**hold, "reason": "AI decision request failed"}
+
     async def _check_budget(self, estimated_tokens: int) -> bool:
         """檢查是否有足夠預算"""
         await self._reset_daily_count_if_needed()

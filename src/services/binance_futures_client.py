@@ -27,13 +27,26 @@ class BinanceFuturesClient:
     LIVE_BASE_URL = "https://fapi.binance.com"
     DEMO_BASE_URL = "https://demo-fapi.binance.com"
 
-    def __init__(self) -> None:
-        self.api_key = settings.BINANCE_API_KEY
-        self.api_secret = settings.BINANCE_API_SECRET
-        # Reuse the project's testnet switch, but map it to the Futures Demo API.
-        self.base_url = (
-            self.DEMO_BASE_URL if settings.BINANCE_TESTNET else self.LIVE_BASE_URL
-        )
+    def __init__(self, environment: str = "demo") -> None:
+        """Create a Futures client with credentials dedicated to one environment."""
+        normalized_environment = environment.strip().lower()
+        if normalized_environment not in {"demo", "live"}:
+            raise ValueError("environment must be 'demo' or 'live'")
+        self.environment = normalized_environment
+
+        if self.environment == "demo":
+            # Legacy BINANCE_API_* values are compatibility-only for Demo.
+            raw_key = settings.BINANCE_DEMO_API_KEY or settings.BINANCE_API_KEY
+            raw_secret = settings.BINANCE_DEMO_API_SECRET or settings.BINANCE_API_SECRET
+            self.base_url = self.DEMO_BASE_URL
+        else:
+            # Live never falls back to Demo or legacy shared credentials.
+            raw_key = settings.BINANCE_LIVE_API_KEY
+            raw_secret = settings.BINANCE_LIVE_API_SECRET
+            self.base_url = self.LIVE_BASE_URL
+
+        self.api_key = (raw_key or "").strip() or None
+        self.api_secret = (raw_secret or "").strip() or None
         self.session: Optional[aiohttp.ClientSession] = None
         self.recv_window = 5000
 
@@ -72,10 +85,18 @@ class BinanceFuturesClient:
         if signed:
             payload = self._signed_params(payload)
 
+        # Send the exact encoded query string that was signed. Letting aiohttp
+        # re-encode a dict can cause Binance -1022 signature mismatches.
+        request_url = f"{self.base_url}{endpoint}"
+        request_params = payload
+        if signed:
+            request_url = f"{request_url}?{urlencode(payload, doseq=True)}"
+            request_params = None
+
         async with session.request(
             method.upper(),
-            f"{self.base_url}{endpoint}",
-            params=payload,
+            request_url,
+            params=request_params,
             headers=headers,
         ) as response:
             try:
@@ -213,12 +234,17 @@ class BinanceFuturesClient:
         position_side: Optional[str] = None,
         client_order_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if self.environment != "demo":
+            raise RuntimeError(
+                "Live Futures order submission is disabled in this build; "
+                "the Live client is read-only."
+            )
         if settings.DRY_RUN:
             raise RuntimeError("DRY_RUN is enabled: order submission is blocked")
         if not settings.BINANCE_TESTNET:
             raise RuntimeError(
-                "Live Futures orders are blocked. A separate live-trading "
-                "authorization gate must be implemented and explicitly enabled."
+                "Live Futures orders are blocked: Demo Futures orders are disabled "
+                "while BINANCE_TESTNET is false."
             )
         if side.upper() not in {"BUY", "SELL"}:
             raise ValueError("side must be BUY or SELL")
@@ -256,11 +282,65 @@ class BinanceFuturesClient:
             params["newClientOrderId"] = client_order_id
         return await self._request("POST", "/fapi/v1/order", params, signed=True)
 
+    async def create_protective_stop(
+        self,
+        symbol: str,
+        side: str,
+        stop_price: Decimal,
+        order_type: str = "STOP_MARKET",
+        working_type: str = "MARK_PRICE",
+        client_order_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Place a Demo-only exchange-side close-all protective trigger order.
+
+        Binance closePosition trigger orders must not include quantity or
+        reduceOnly. This method intentionally supports only one-way mode
+        semantics and remains unavailable for Live accounts.
+        """
+        if self.environment != "demo":
+            raise RuntimeError(
+                "Live Futures protective orders are disabled in this build."
+            )
+        if settings.DRY_RUN:
+            raise RuntimeError("DRY_RUN is enabled: protective order submission is blocked")
+        if not settings.BINANCE_TESTNET:
+            raise RuntimeError("Demo protective orders are blocked while BINANCE_TESTNET is false.")
+        normalized_side = side.upper()
+        normalized_type = order_type.upper()
+        normalized_working_type = working_type.upper()
+        if normalized_side not in {"BUY", "SELL"}:
+            raise ValueError("side must be BUY or SELL")
+        if normalized_type not in {"STOP_MARKET", "TAKE_PROFIT_MARKET"}:
+            raise ValueError("protective order_type must be STOP_MARKET or TAKE_PROFIT_MARKET")
+        if normalized_working_type not in {"MARK_PRICE", "CONTRACT_PRICE"}:
+            raise ValueError("working_type must be MARK_PRICE or CONTRACT_PRICE")
+        try:
+            trigger = Decimal(str(stop_price))
+        except (InvalidOperation, TypeError):
+            raise ValueError("stop_price must be a valid positive decimal")
+        if not trigger.is_finite() or trigger <= 0:
+            raise ValueError("stop_price must be a valid positive decimal")
+
+        params: Dict[str, Any] = {
+            "symbol": symbol.upper(),
+            "side": normalized_side,
+            "type": normalized_type,
+            "stopPrice": format(trigger, "f"),
+            "closePosition": "true",
+            "workingType": normalized_working_type,
+            "newOrderRespType": "RESULT",
+        }
+        if client_order_id:
+            params["newClientOrderId"] = client_order_id
+        return await self._request("POST", "/fapi/v1/order", params, signed=True)
+
     async def cancel_order(self, symbol: str, order_id: int) -> Dict[str, Any]:
+        if self.environment != "demo":
+            raise RuntimeError("Live Futures order cancellation is disabled; Live client is read-only.")
         if settings.DRY_RUN:
             raise RuntimeError("DRY_RUN is enabled: order cancellation is blocked")
         if not settings.BINANCE_TESTNET:
-            raise RuntimeError("Live Futures order cancellation is disabled")
+            raise RuntimeError("Demo Futures order cancellation is blocked while BINANCE_TESTNET is false.")
         return await self._request(
             "DELETE",
             "/fapi/v1/order",
@@ -273,4 +353,9 @@ class BinanceFuturesClient:
             await self.session.close()
 
 
-binance_futures_client = BinanceFuturesClient()
+# The application remains wired to Demo by default. The Live client is
+# intentionally separate and read-only until the complete live safety system
+# has been implemented and independently tested.
+binance_futures_demo_client = BinanceFuturesClient(environment="demo")
+binance_futures_live_client = BinanceFuturesClient(environment="live")
+binance_futures_client = binance_futures_demo_client
