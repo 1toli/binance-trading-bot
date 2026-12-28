@@ -18,6 +18,7 @@ class RiskContext:
     user_authorized: bool
     exchange_connected: bool
     account_reconciled: bool
+    available_balance: Decimal | None = None
 
 @dataclass(frozen=True)
 class RiskResult:
@@ -51,7 +52,9 @@ class RiskGate:
             "daily_realized_pnl": context.daily_realized_pnl,
             "leverage": context.leverage,
         }
-        if context.available_balance is not None:\n            numeric["available_balance"] = context.available_balance\n        if any(not isinstance(v, Decimal) or not v.is_finite() for v in numeric.values()):
+        if context.available_balance is not None:
+            numeric["available_balance"] = context.available_balance
+        if any(not isinstance(v, Decimal) or not v.is_finite() for v in numeric.values()):
             return reject("Risk context contains a non-finite or invalid decimal")
         if context.open_order_count_last_minute < 0:
             return reject("Open order count cannot be negative")
@@ -86,4 +89,6 @@ class RiskGate:
         allowed = min(context.proposed_notional, remaining)
         if allowed <= 0:
             return reject("Maximum position notional reached")
+        if context.available_balance is not None and allowed / context.leverage > context.available_balance:
+            return reject("Insufficient available balance for required margin")
         return RiskResult(True, action, "Risk checks passed", allowed)
