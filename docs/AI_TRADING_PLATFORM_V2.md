@@ -29,8 +29,11 @@
 - src/platform_v2/ports.py：外部系统接口
 - src/platform_v2/decision.py：AI 输出校验与共识
 - src/platform_v2/risk.py：确定性风控门
-- 后续适配器：adapters/binance_market_data.py、adapters/binance_execution.py、adapters/ai_provider.py
-- 后续应用服务：services/market_pipeline.py、services/trading_orchestrator.py、services/reconciliation.py
+- src/platform_v2/binance_market_data.py：Binance USD-M 公共 REST 行情快照适配器（测试网/主网行情域名）
+- src/platform_v2/strategy.py：闭合 K 线多周期 EMA 趋势策略
+- src/platform_v2/anthropic_analyst.py：Anthropic 结构化分析适配器
+- src/platform_v2/paper_execution.py：本地纸面合约执行器（幂等、加仓、reduce-only 减仓）
+- src/platform_v2/orchestrator.py：分析、风控、幂等提交和异常审计编排
 - 后续 API/UI：src/api/v2/、templates/mobile_v2/
 
 ## 交付阶段
@@ -43,4 +46,4 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-本分支是 V2 新架构起点，先建立领域契约、AI 决策校验、风控门控接口和架构说明。尚未接入旧版引擎、币安真实执行或手机 UI，不应视为可实盘运行版本。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、统一编排服务及基础单元测试。当前仍未完成 WebSocket 实时行情、持久化审计、完整账户上下文/对账、真实 Futures Demo 下单与保护单、API 路由和手机 UI；也未连接主网执行。当前版本只可作为开发中的 paper 分析/执行基础，不能用于实盘。
