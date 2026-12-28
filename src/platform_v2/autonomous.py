@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -15,7 +16,7 @@ class AutonomousTradingLoop:
                  audit: SQLiteAuditLog, symbols: tuple[str, ...],
                  proposed_notional: Decimal, interval_seconds: int = 60):
         normalized = tuple(dict.fromkeys(s.strip().upper() for s in symbols if s.strip()))
-        if not normalized or any(not s.endswith("USDT") for s in normalized):
+        if not normalized or any(not re.fullmatch(r"[A-Z0-9]{2,16}USDT", s) for s in normalized):
             raise ValueError("At least one USDT perpetual symbol is required")
         if not proposed_notional.is_finite() or proposed_notional <= 0:
             raise ValueError("Autonomous order notional must be finite and positive")
