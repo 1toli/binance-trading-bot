@@ -86,6 +86,7 @@ class RuntimeSettings:
         Returns:
             是否成功修改
         """
+        changed = False
         async with self._entry_execution_lock:
             async with self._lock:
                 if self._trading_enabled == value:
@@ -94,19 +95,18 @@ class RuntimeSettings:
 
                 old_value = self._trading_enabled
                 self._trading_enabled = value
-
-                # 記錄變更
                 self._record_change("trading_enabled", old_value, value, changed_by)
-
                 logger.warning(
                     f"TRADING_ENABLED changed: {old_value} -> {value} "
                     f"(by {changed_by})"
                 )
+                changed = True
 
-                # 觸發回調
-                await self._trigger_callbacks("trading_enabled", value)
-
-                return True
+        # Callbacks may acquire engine or execution locks; never await them while
+        # holding the entry lock, otherwise a callback can deadlock order flow.
+        if changed:
+            await self._trigger_callbacks("trading_enabled", value)
+        return True
 
     async def set_dry_run(self, value: bool, changed_by: str = "api") -> bool:
         """Set simulation mode without racing the final order submission."""
@@ -139,6 +139,7 @@ class RuntimeSettings:
 
     async def set_live_ai_authorized(self, value: bool, changed_by: str = "api") -> bool:
         """Serialize consent revocation against any final entry submission."""
+        changed = False
         async with self._entry_execution_lock:
             async with self._lock:
                 old_value = self._live_ai_authorized
@@ -147,8 +148,12 @@ class RuntimeSettings:
                 self._live_ai_authorized = value
                 self._record_change("live_ai_authorized", old_value, value, changed_by)
                 logger.warning("LIVE_AI_AUTHORIZATION changed: %s -> %s (by %s)", old_value, value, changed_by)
-                await self._trigger_callbacks("live_ai_authorized", value)
-                return True
+                changed = True
+
+        # Run observers after releasing locks to prevent callback/order deadlocks.
+        if changed:
+            await self._trigger_callbacks("live_ai_authorized", value)
+        return True
 
     def _record_change(self, key: str, old_value: Any, new_value: Any, changed_by: str):
         """記錄設定變更"""
