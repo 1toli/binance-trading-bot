@@ -109,26 +109,6 @@ class RuntimeSettings:
                 return True
 
     async def set_dry_run(self, value: bool, changed_by: str = "api") -> bool:
-        """                logger.debug(f"trading_enabled already set to {value}, no change needed")
-                return True
-
-            old_value = self._trading_enabled
-            self._trading_enabled = value
-
-            # 記錄變更
-            self._record_change("trading_enabled", old_value, value, changed_by)
-
-            logger.warning(
-                f"TRADING_ENABLED changed: {old_value} -> {value} "
-                f"(by {changed_by})"
-            )
-
-            # 觸發回調
-            await self._trigger_callbacks("trading_enabled", value)
-
-            return True
-
-    async def set_dry_run(self, value: bool, changed_by: str = "api") -> bool:
         """
         設定模擬模式
 
