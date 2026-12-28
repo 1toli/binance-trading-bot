@@ -59,6 +59,7 @@ class TradingOrchestrator:
                 symbol=symbol,
                 side="BUY" if result.action == TradeAction.LONG else "SELL",
                 notional=str(result.allowed_notional),
+                reference_price=str(snapshot.mark_price),
                 client_order_id=client_order_id,
             )
             await self.audit.record("entry_submission_result", {
