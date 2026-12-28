@@ -1,4 +1,4 @@
-"""Authenticated mobile API for the paper-only V2 runtime."""
+"""Authenticated mobile API for paper and explicitly enabled Futures Demo runtimes."""
 from __future__ import annotations
 import hmac
 import os
@@ -7,14 +7,17 @@ from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, field_validator
+
 from .contracts import RiskLimits
-from .runtime import PaperRuntime, create_paper_runtime
+from .runtime import PaperRuntime, DemoRuntime, create_paper_runtime, create_demo_runtime
 
 _TOKEN = HTTPBearer(auto_error=False)
+
 
 class EvaluateRequest(BaseModel):
     symbol: str
@@ -35,12 +38,26 @@ class EvaluateRequest(BaseModel):
             raise ValueError("Notional must be finite and positive")
         return value
 
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    normalized = raw.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off", ""}:
+        return False
+    raise RuntimeError(f"{name} must be an explicit boolean value")
+
+
 async def _authorized(request: Request,
                       credentials: HTTPAuthorizationCredentials | None = Depends(_TOKEN)) -> None:
     expected = request.app.state.dashboard_token
     supplied = credentials.credentials if credentials else ""
     if not supplied or not hmac.compare_digest(supplied, expected):
         raise HTTPException(status_code=401, detail="Dashboard authorization required")
+
 
 def create_app() -> FastAPI:
     @asynccontextmanager
@@ -61,14 +78,39 @@ def create_app() -> FastAPI:
             leverage=Decimal(os.getenv("V2_PAPER_LEVERAGE", "1")),
             audit_path=os.getenv("V2_AUDIT_PATH", "data/platform_v2_audit.sqlite3"),
         )
-        app.state.runtime = runtime
-        app.state.dashboard_token = dashboard_token
+        demo_runtime = None
+        demo_enabled = _env_flag("V2_DEMO_ENABLED")
+        demo_authorized = _env_flag("V2_DEMO_USER_AUTHORIZED")
         try:
+            if demo_enabled:
+                demo_key = os.getenv("BINANCE_FUTURES_DEMO_API_KEY", "")
+                demo_secret = os.getenv("BINANCE_FUTURES_DEMO_API_SECRET", "")
+                if not demo_key or not demo_secret:
+                    raise RuntimeError("Demo is enabled but Futures Demo API credentials are missing")
+                if not demo_authorized:
+                    raise RuntimeError("Demo is enabled but V2_DEMO_USER_AUTHORIZED is not true")
+                demo_runtime = await create_demo_runtime(
+                    anthropic_api_key=api_key,
+                    binance_api_key=demo_key,
+                    binance_api_secret=demo_secret,
+                    risk_limits=limits,
+                    leverage=Decimal(os.getenv("V2_DEMO_LEVERAGE", "1")),
+                    trading_enabled=True,
+                    user_authorized=True,
+                    audit_path=os.getenv("V2_DEMO_AUDIT_PATH", "data/platform_v2_demo_audit.sqlite3"),
+                )
+            app.state.runtime = runtime
+            app.state.demo_runtime = demo_runtime
+            app.state.demo_enabled = demo_enabled
+            app.state.demo_authorized = demo_authorized
+            app.state.dashboard_token = dashboard_token
             yield
         finally:
+            if demo_runtime is not None:
+                await demo_runtime.close()
             await runtime.close()
 
-    app = FastAPI(title="AI Futures Platform V2 - Paper", lifespan=lifespan)
+    app = FastAPI(title="AI Futures Platform V2", lifespan=lifespan)
 
     @app.get("/")
     async def mobile_dashboard() -> FileResponse:
@@ -79,7 +121,8 @@ def create_app() -> FastAPI:
     async def status(request: Request) -> dict[str, Any]:
         runtime: PaperRuntime = request.app.state.runtime
         account = await runtime.execution.reconcile_account()
-        return {"mode": "PAPER", "live_trading": False, "account": account}
+        return {"mode": "PAPER", "live_trading": False, "account": account,
+                "demo_enabled": request.app.state.demo_enabled}
 
     @app.post("/api/v2/evaluate", dependencies=[Depends(_authorized)])
     async def evaluate(payload: EvaluateRequest, request: Request) -> dict[str, Any]:
@@ -88,6 +131,27 @@ def create_app() -> FastAPI:
             symbol=payload.symbol, proposed_notional=payload.proposed_notional,
         )
 
+    @app.get("/api/v2/demo/status", dependencies=[Depends(_authorized)])
+    async def demo_status(request: Request) -> dict[str, Any]:
+        runtime: DemoRuntime | None = request.app.state.demo_runtime
+        if runtime is None:
+            return {"mode": "FUTURES_DEMO", "enabled": False, "authorized": False,
+                    "tradable": False, "reason": "Demo is disabled; no exchange orders can be sent"}
+        account = await runtime.execution.reconcile_account()
+        return {"mode": "FUTURES_DEMO", "enabled": True, "authorized": True,
+                "tradable": bool(account.get("canTrade")) and account.get("reconciled") is True,
+                "account": account}
+
+    @app.post("/api/v2/demo/evaluate", dependencies=[Depends(_authorized)])
+    async def demo_evaluate(payload: EvaluateRequest, request: Request) -> dict[str, Any]:
+        runtime: DemoRuntime | None = request.app.state.demo_runtime
+        if runtime is None:
+            raise HTTPException(status_code=409, detail="Futures Demo automation is disabled")
+        return await runtime.orchestrator.evaluate_and_execute(
+            symbol=payload.symbol, proposed_notional=payload.proposed_notional,
+        )
+
     return app
+
 
 app = create_app()
