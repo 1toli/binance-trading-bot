@@ -34,9 +34,20 @@ class BinanceDemoRiskContextProvider:
         if symbol_settings.get("marginType") != "isolated":
             raise RuntimeError("Only isolated margin is supported by this V2 risk context")
         current_notional = Decimal("0")
+        symbol_position = None
         for position in account["positions"]:
             if position["symbol"] == snapshot.symbol:
                 current_notional += abs(Decimal(position["positionAmt"])) * snapshot.mark_price
+                symbol_position = position
+        if symbol_position is not None:
+            active_protection = [
+                order for order in account.get("openAlgoOrders", [])
+                if str(order.get("clientAlgoId", "")).startswith("v2p_")
+                and order.get("algoStatus") == "NEW"
+            ]
+            order_types = {order.get("orderType") for order in active_protection}
+            if not {"STOP_MARKET", "TAKE_PROFIT_MARKET"}.issubset(order_types):
+                raise RuntimeError("Existing Demo position is missing verified stop-loss/take-profit protection")
         return RiskContext(
             now=datetime.now(timezone.utc),
             current_position_notional=current_notional,
