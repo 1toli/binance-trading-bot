@@ -1,6 +1,7 @@
 """Deterministic in-memory USD-M style paper execution adapter."""
 from __future__ import annotations
 from decimal import Decimal
+from datetime import datetime, timezone, timedelta
 from typing import Any
 
 class PaperExecutionAdapter:
@@ -16,6 +17,7 @@ class PaperExecutionAdapter:
         self.positions: dict[str, dict[str, Decimal | str]] = {}
         self.orders: dict[str, dict[str, Any]] = {}
         self.realized_pnl = Decimal("0")
+        self.order_times: list[datetime] = []
 
     async def submit_entry(self, *, symbol: str, side: str, notional: str,
                            reference_price: str, client_order_id: str) -> dict[str, Any]:
@@ -44,6 +46,7 @@ class PaperExecutionAdapter:
             self.positions[symbol] = {"quantity": signed_qty, "entry_price": price,
                                       "margin": margin}
         self.balance -= margin
+        self.order_times.append(datetime.now(timezone.utc))
         result = {"status": "FILLED", "mode": "PAPER", "symbol": symbol,
                   "side": side, "quantity": str(abs(signed_qty)),
                   "reference_price": str(price), "notional": str(amount),
@@ -68,6 +71,7 @@ class PaperExecutionAdapter:
         remaining = signed - direction * qty
         self.balance += margin_release + pnl
         self.realized_pnl += pnl
+        self.order_times.append(datetime.now(timezone.utc))
         if remaining == 0:
             del self.positions[symbol]
         else:
@@ -79,6 +83,12 @@ class PaperExecutionAdapter:
                   "realized_pnl": str(pnl), "client_order_id": client_order_id}
         self.orders[client_order_id] = result
         return result
+
+    def count_orders_last_minute(self, now: datetime | None = None) -> int:
+        current = now or datetime.now(timezone.utc)
+        cutoff = current - timedelta(minutes=1)
+        self.order_times = [stamp for stamp in self.order_times if stamp >= cutoff]
+        return len(self.order_times)
 
     async def reconcile_account(self) -> dict[str, Any]:
         return {"mode": "PAPER", "available_balance": str(self.balance),
