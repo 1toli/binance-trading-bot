@@ -129,6 +129,8 @@ class BinanceFuturesDemoExecution:
             raise BinanceDemoExecutionError("Close quantity is below exchange minimum")
         # Determine side from the reconciled one-way position, never from AI output.
         account = await self.reconcile_account()
+        if account.get("dualSidePosition", True):
+            raise BinanceDemoExecutionError("Hedge mode is unsupported by this one-way reduce-only adapter")
         position = next((p for p in account["positions"]
                          if p["symbol"] == symbol.upper() and Decimal(p["positionAmt"]) != 0), None)
         if position is None or qty > abs(Decimal(position["positionAmt"])):
@@ -143,6 +145,7 @@ class BinanceFuturesDemoExecution:
     async def reconcile_account(self, symbol: str | None = None) -> dict[str, Any]:
         account = await self._request("GET", "/fapi/v2/account", signed=True)
         orders = await self._request("GET", "/fapi/v1/openOrders", signed=True)
+        position_mode = await self._request("GET", "/fapi/v1/positionSide/dual", signed=True)
         start_ms = int((datetime.now(timezone.utc).timestamp() - 60) * 1000)
         recent = (await self._request("GET", "/fapi/v1/allOrders",
                                      {"symbol": symbol.upper(), "startTime": start_ms, "limit": 100}, signed=True)
@@ -160,6 +163,7 @@ class BinanceFuturesDemoExecution:
             "mode": "FUTURES_DEMO",
             "reconciled": True,
             "canTrade": bool(account.get("canTrade", False)),
+            "dualSidePosition": bool(position_mode.get("dualSidePosition", True)),
             "availableBalance": account.get("availableBalance", "0"),
             "totalWalletBalance": account.get("totalWalletBalance", "0"),
             "positions": [p for p in account.get("positions", [])
