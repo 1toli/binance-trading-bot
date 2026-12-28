@@ -60,6 +60,13 @@ class TradingOrchestrator:
                 if account.get("dualSidePosition", False):
                     return {"status": "rejected", "action": "CLOSE",
                             "reason": "Hedge mode is not supported by the automatic close adapter"}
+                pending_close_orders = [
+                    order for order in account.get("openOrders", [])
+                    if order.get("symbol") == symbol.upper()
+                ]
+                if pending_close_orders:
+                    return {"status": "close_pending_reconcile_required", "action": "CLOSE",
+                            "reason": "An exchange order is still open for this symbol; reconcile before another close"}
                 position = None
                 if isinstance(account.get("positions"), list):
                     position = next((p for p in account["positions"]
