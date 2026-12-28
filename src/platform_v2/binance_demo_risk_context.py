@@ -39,6 +39,7 @@ class BinanceDemoRiskContextProvider:
             if position["symbol"] == snapshot.symbol:
                 current_notional += abs(Decimal(position["positionAmt"])) * snapshot.mark_price
                 symbol_position = position
+        protection_verified = True
         if symbol_position is not None:
             active_protection = [
                 order for order in account.get("openAlgoOrders", [])
@@ -59,8 +60,7 @@ class BinanceDemoRiskContextProvider:
                 and str(order.get("clientAlgoId", "")).endswith("_tp")
                 and order.get("closePosition") is True
             }
-            if not stop_prefixes.intersection(take_prefixes):
-                raise RuntimeError("Existing Demo position is missing a matching verified stop-loss/take-profit pair")
+            protection_verified = bool(stop_prefixes.intersection(take_prefixes))
         return RiskContext(
             now=datetime.now(timezone.utc),
             current_position_notional=current_notional,
@@ -73,4 +73,5 @@ class BinanceDemoRiskContextProvider:
             exchange_connected=True,
             account_reconciled=True,
             available_balance=Decimal(account["availableBalance"]),
+            protection_verified=protection_verified,
         )
