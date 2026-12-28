@@ -163,6 +163,7 @@ class BinanceFuturesDemoExecution:
             "mode": "FUTURES_DEMO",
             "reconciled": True,
             "canTrade": bool(account.get("canTrade", False)),
+            "multiAssetsMargin": bool(account.get("multiAssetsMargin", True)),
             "dualSidePosition": bool(position_mode.get("dualSidePosition", True)),
             "availableBalance": account.get("availableBalance", "0"),
             "totalWalletBalance": account.get("totalWalletBalance", "0"),
