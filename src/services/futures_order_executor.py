@@ -187,6 +187,45 @@ class FuturesOrderExecutor:
                 f"Protective order setup failed for {symbol}; emergency close was attempted: {exc}"
             ) from exc
 
+    async def reconcile_protective_order_pair(
+        self, symbol: str, stop_loss_order_id, take_profit_order_id
+    ) -> bool:
+        """Detect a filled trigger and cancel its sibling; return whether one filled."""
+        ids = {
+            "stop_loss": stop_loss_order_id,
+            "take_profit": take_profit_order_id,
+        }
+        states = {}
+        for role, order_id in ids.items():
+            if order_id is None:
+                continue
+            try:
+                order = await binance_futures_client.get_order(
+                    symbol, order_id=int(order_id)
+                )
+                states[role] = str(order.get("status") or "").upper()
+            except Exception as exc:
+                # An unavailable status must never be interpreted as a fill.
+                logger.warning(
+                    "Could not reconcile protective order %s for %s: %s",
+                    order_id, symbol, exc,
+                )
+        filled_roles = [role for role, status in states.items() if status == "FILLED"]
+        if not filled_roles:
+            return False
+
+        # Once one close-all trigger fills, cancel the other immediately.
+        sibling_ids = [
+            order_id for role, order_id in ids.items()
+            if order_id is not None and role not in filled_roles
+        ]
+        await self.cancel_protective_orders(symbol, sibling_ids)
+        logger.warning(
+            "Protective trigger filled for %s (%s); sibling cancellation requested",
+            symbol, ", ".join(filled_roles),
+        )
+        return True
+
     async def cancel_protective_orders(self, symbol: str, order_ids) -> None:
         """Cancel sibling triggers and verify uncertain cancellation outcomes."""
         unresolved = []
