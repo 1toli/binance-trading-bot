@@ -129,3 +129,16 @@ def test_risk_gate_checks_available_margin_balance():
     result = RiskGate(limits).evaluate(snapshot, strategy, ai, poor)
     assert not result.approved
     assert "Insufficient available balance" in result.reason
+
+
+
+def test_risk_gate_rejects_new_entry_when_existing_position_is_unprotected():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    bad = RiskContext(**{
+        **context.__dict__,
+        "current_position_notional": Decimal("50"),
+        "protection_verified": False,
+    })
+    result = RiskGate(limits).evaluate(snapshot, strategy, ai, bad)
+    assert not result.approved
+    assert "lacks verified stop-loss/take-profit" in result.reason
