@@ -16,6 +16,9 @@ class FakeExecution:
 
 
 class FakeOrchestrator:
+    stop_loss_pct = Decimal("0.01")
+    take_profit_pct = Decimal("0.02")
+
     async def evaluate_and_execute(self, *, symbol, proposed_notional):
         return {"status": "submitted", "symbol": symbol, "notional": str(proposed_notional)}
 
