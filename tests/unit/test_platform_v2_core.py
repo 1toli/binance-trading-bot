@@ -99,3 +99,25 @@ def test_risk_gate_caps_position_notional():
     result = RiskGate(limits).evaluate(snapshot, strategy, ai, context)
     assert result.approved
     assert result.allowed_notional == Decimal("50")
+
+
+def test_risk_gate_rejects_non_finite_numeric_context():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    bad = RiskContext(**{**context.__dict__, "proposed_notional": Decimal("NaN")})
+    result = RiskGate(limits).evaluate(snapshot, strategy, ai, bad)
+    assert not result.approved
+    assert "non-finite" in result.reason
+
+
+def test_risk_gate_never_approves_close_as_entry():
+    snapshot, strategy, _, context, limits = fixture_objects()
+    close = AIDecision(TradeAction.CLOSE, Decimal("0.99"), "exit", "unit-model")
+    result = RiskGate(limits).evaluate(snapshot, strategy, close, context)
+    assert not result.approved
+    assert "exit workflow" in result.reason
+
+
+def test_risk_gate_rejects_negative_order_count():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    bad = RiskContext(**{**context.__dict__, "open_order_count_last_minute": -1})
+    assert not RiskGate(limits).evaluate(snapshot, strategy, ai, bad).approved
