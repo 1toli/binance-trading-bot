@@ -140,11 +140,13 @@ class BinanceFuturesDemoExecution:
         if position is None or qty > abs(Decimal(position["positionAmt"])):
             raise BinanceDemoExecutionError("Reduce-only close exceeds reconciled position")
         side = "SELL" if Decimal(position["positionAmt"]) > 0 else "BUY"
-        return await self._request("POST", "/fapi/v1/order", {
+        result = await self._request("POST", "/fapi/v1/order", {
             "symbol": symbol.upper(), "side": side, "type": "MARKET",
             "quantity": format(qty, "f"), "reduceOnly": "true",
             "newClientOrderId": client_order_id, "newOrderRespType": "RESULT",
         }, signed=True)
+        await self._cancel_v2_protection_if_flat(symbol)
+        return result
 
     async def reconcile_account(self, symbol: str | None = None) -> dict[str, Any]:
         account = await self._request("GET", "/fapi/v2/account", signed=True)
