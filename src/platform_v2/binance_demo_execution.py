@@ -261,9 +261,10 @@ class BinanceFuturesDemoExecution:
         by_client_id = {str(o.get("clientAlgoId")): o for o in open_orders}
         existing_stop = by_client_id.get(stop_id)
         existing_take = by_client_id.get(take_id)
+        if ((existing_stop and existing_stop.get("algoStatus") != "NEW")
+                or (existing_take and existing_take.get("algoStatus") != "NEW")):
+            raise BinanceDemoExecutionError("An existing protective order is not active; manual reconciliation is required")
         if existing_stop and existing_take:
-            if existing_stop.get("algoStatus") != "NEW" or existing_take.get("algoStatus") != "NEW":
-                raise BinanceDemoExecutionError("Existing protection pair is not fully active")
             return {"verified": True, "stop_loss": existing_stop, "take_profit": existing_take}
 
         created: list[str] = []
