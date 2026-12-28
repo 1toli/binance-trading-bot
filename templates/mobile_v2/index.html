@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<title>AI 合約分析平台 V2</title>
+<style>
+:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0b1220;color:#e5e7eb}
+*{box-sizing:border-box}body{margin:0;padding:20px 16px 40px;max-width:720px;margin-inline:auto}
+h1{font-size:23px;margin:8px 0 4px}.muted{color:#9ca3af;font-size:13px}
+.card{background:#151f30;border:1px solid #293548;border-radius:16px;padding:16px;margin-top:14px}
+label{display:block;font-size:13px;color:#aab6c8;margin:12px 0 6px}
+input,button{width:100%;font-size:16px;border-radius:11px;padding:13px;border:1px solid #3b4b63;background:#0d1727;color:#f9fafb}
+button{background:#2563eb;border:0;font-weight:650;margin-top:12px}
+button.secondary{background:#263449}button:disabled{opacity:.55}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.value{font-size:18px;font-weight:700;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
+.status{padding:8px 10px;border-radius:9px;background:#1e293b;display:inline-block;font-size:12px}
+.warning{color:#fbbf24}.success{color:#86efac}.error{color:#fca5a5}
+</style>
+</head>
+<body>
+<h1>AI 合約分析平台</h1>
+<div class="muted">V2 手機控制台 · 僅紙面交易，不會連接真實下單</div>
+<div class="card">
+  <div class="status warning">PAPER 模式 / 不會使用真實資金</div>
+  <label for="token">控制台存取密碼</label>
+  <input id="token" type="password" autocomplete="off" placeholder="輸入 V2_DASHBOARD_TOKEN">
+  <button class="secondary" id="connect">連線並讀取狀態</button>
+</div>
+<div class="card">
+  <div class="grid">
+    <div><div class="muted">可用模擬餘額</div><div class="value" id="balance">—</div></div>
+    <div><div class="muted">已實現損益</div><div class="value" id="pnl">—</div></div>
+  </div>
+  <div class="muted" id="positions" style="margin-top:12px">尚未讀取帳戶</div>
+</div>
+<div class="card">
+  <h3 style="margin:0">AI 行情分析與紙面執行</h3>
+  <label for="symbol">USDT 永續交易對</label>
+  <input id="symbol" value="BTCUSDT" autocapitalize="characters">
+  <label for="notional">預計名義倉位（USDT）</label>
+  <input id="notional" type="number" inputmode="decimal" min="1" step="1" value="25">
+  <button id="evaluate">執行 AI 分析（紙面模式）</button>
+  <pre id="result">等待操作…</pre>
+</div>
+<script>
+let bearer="";
+const $=id=>document.getElementById(id);
+async function api(path, options={}){
+  const response=await fetch(path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+bearer,"Content-Type":"application/json"}});
+  const data=await response.json().catch(()=>({detail:"伺服器回應格式錯誤"}));
+  if(!response.ok)throw new Error(data.detail||("HTTP "+response.status));
+  return data;
+}
+async function refresh(){
+  const data=await api("/api/v2/status");
+  const a=data.account||{};
+  $("balance").textContent=(a.available_balance||"—")+" USDT";
+  $("pnl").textContent=(a.realized_pnl||"0")+" USDT";
+  $("positions").textContent="持倉："+JSON.stringify(a.open_positions||{});
+}
+$("connect").onclick=async()=>{
+  bearer=$("token").value.trim();
+  try{await refresh();$("result").textContent="已連線。當前僅為紙面交易。";}
+  catch(e){$("result").textContent=e.message;}
+};
+$("evaluate").onclick=async()=>{
+  $("evaluate").disabled=true;$("result").textContent="AI 分析中…";
+  try{
+    const data=await api("/api/v2/evaluate",{method:"POST",body:JSON.stringify({symbol:$("symbol").value.trim().toUpperCase(),proposed_notional:$("notional").value})});
+    $("result").textContent=JSON.stringify(data,null,2);await refresh();
+  }catch(e){$("result").textContent="執行未完成："+e.message;}
+  finally{$("evaluate").disabled=false;}
+};
+</script>
+</body>
+</html>
