@@ -847,6 +847,15 @@ class TradingEngine:
                     logger.warning("New entry blocked: runtime trading switch is disabled")
                     return
 
+                if not runtime_settings.dry_run:
+                    stream_status = self.data_engine.get_status()
+                    if not stream_status.get("market_connected") or not stream_status.get("market_data_fresh"):
+                        logger.critical("New entry blocked: Futures market stream is disconnected or stale")
+                        return
+                    if stream_status.get("private_stream_enabled") and not stream_status.get("private_stream_connected"):
+                        logger.critical("New entry blocked: Futures private user stream is disconnected")
+                        return
+
                 # 🆕 冪等性檢查：防止短時間內重複下單
                 now = datetime.utcnow()
                 last_order_time = self._recent_orders.get(symbol)
