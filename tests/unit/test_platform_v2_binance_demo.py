@@ -131,3 +131,34 @@ async def test_demo_protection_cancels_stop_if_take_profit_leg_fails():
     assert cancelled == ["v2p_abc123_sl"]
     assert calls[0][2]["side"] == "BUY"
     assert calls[0][2]["triggerPrice"] == "101.0"
+
+
+
+@pytest.mark.asyncio
+async def test_demo_risk_context_blocks_existing_position_without_both_protections():
+    from datetime import datetime, timezone
+    from src.platform_v2.binance_demo_risk_context import BinanceDemoRiskContextProvider
+    from src.platform_v2.contracts import Candle, MarketSnapshot
+
+    now = datetime.now(timezone.utc)
+    candle = Candle("BTCUSDT", "5m", now, now, Decimal("100"), Decimal("101"),
+                    Decimal("99"), Decimal("100"), Decimal("1"), True)
+    snapshot = MarketSnapshot("BTCUSDT", now, {"5m": (candle,)}, Decimal("100"), "test")
+
+    class Execution:
+        async def reconcile_account(self, symbol=None):
+            return {
+                "reconciled": True, "canTrade": True, "dualSidePosition": False,
+                "multiAssetsMargin": False, "availableBalance": "1000",
+                "dailyRealizedPnl": "0", "recentOrderCount": 0,
+                "positions": [{"symbol": "BTCUSDT", "positionAmt": "0.01"}],
+                "positionSettings": [{"symbol": "BTCUSDT", "leverage": "1", "marginType": "isolated"}],
+                "openAlgoOrders": [],
+            }
+
+    provider = BinanceDemoRiskContextProvider(
+        execution=Execution(), leverage=Decimal("1"),
+        trading_enabled=True, user_authorized=True,
+    )
+    with pytest.raises(RuntimeError, match="missing verified stop-loss/take-profit"):
+        await provider.build(snapshot, "20")
