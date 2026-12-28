@@ -73,3 +73,59 @@ async def test_orchestrator_does_not_retry_uncertain_submission():
     result = await service.evaluate_and_execute(symbol="BTCUSDT", proposed_notional=Decimal("100"))
     assert result["status"] == "submission_unknown_reconcile_required"
     assert result["client_order_id"].startswith("v2_")
+
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_installs_protection_after_demo_entry_fill():
+    class FilledExecution(FakeExecution):
+        async def submit_entry(self, **kwargs):
+            self.orders.append(kwargs)
+            return {"status": "FILLED", "executedQty": "0.01", "orderId": 9}
+
+    class FakeProtection:
+        def __init__(self):
+            self.calls = []
+        async def protect_position(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"verified": True}
+
+    execution, protection = FilledExecution(), FakeProtection()
+    service = TradingOrchestrator(
+        market=FakeMarket(), strategy=FakeStrategy(), ai=FakeAI(),
+        risk_context=FakeContext(),
+        risk_gate=RiskGate(RiskLimits(Decimal("500"), Decimal("50"), Decimal("5"))),
+        execution=execution, audit=FakeAudit(), intervals=("5m",),
+        protection=protection, stop_loss_pct=Decimal("0.01"),
+        take_profit_pct=Decimal("0.02"),
+    )
+    result = await service.evaluate_and_execute(
+        symbol="BTCUSDT", proposed_notional=Decimal("100"),
+    )
+    assert result["status"] == "submitted"
+    assert result["protection"]["verified"] is True
+    assert len(protection.calls) == 1
+    assert protection.calls[0]["symbol"] == "BTCUSDT"
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_surfaces_protection_failure_after_entry():
+    class FilledExecution(FakeExecution):
+        async def submit_entry(self, **kwargs):
+            return {"status": "FILLED", "executedQty": "0.01", "orderId": 9}
+
+    class BrokenProtection:
+        async def protect_position(self, **kwargs):
+            raise RuntimeError("protection unavailable")
+
+    service = TradingOrchestrator(
+        market=FakeMarket(), strategy=FakeStrategy(), ai=FakeAI(),
+        risk_context=FakeContext(),
+        risk_gate=RiskGate(RiskLimits(Decimal("500"), Decimal("50"), Decimal("5"))),
+        execution=FilledExecution(), audit=FakeAudit(), intervals=("5m",),
+        protection=BrokenProtection(),
+    )
+    result = await service.evaluate_and_execute(
+        symbol="BTCUSDT", proposed_notional=Decimal("100"),
+    )
+    assert result["status"] == "protection_failed_manual_intervention"
