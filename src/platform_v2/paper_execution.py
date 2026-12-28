@@ -17,6 +17,7 @@ class PaperExecutionAdapter:
         self.positions: dict[str, dict[str, Decimal | str]] = {}
         self.orders: dict[str, dict[str, Any]] = {}
         self.realized_pnl = Decimal("0")
+        self.realized_pnl_by_day: dict[str, Decimal] = {}
         self.order_times: list[datetime] = []
 
     async def submit_entry(self, *, symbol: str, side: str, notional: str,
@@ -71,6 +72,8 @@ class PaperExecutionAdapter:
         remaining = signed - direction * qty
         self.balance += margin_release + pnl
         self.realized_pnl += pnl
+        day = datetime.now(timezone.utc).date().isoformat()
+        self.realized_pnl_by_day[day] = self.realized_pnl_by_day.get(day, Decimal("0")) + pnl
         self.order_times.append(datetime.now(timezone.utc))
         if remaining == 0:
             del self.positions[symbol]
@@ -93,6 +96,7 @@ class PaperExecutionAdapter:
     async def reconcile_account(self) -> dict[str, Any]:
         return {"mode": "PAPER", "available_balance": str(self.balance),
                 "realized_pnl": str(self.realized_pnl),
+                "realized_pnl_by_day": {k: str(v) for k, v in self.realized_pnl_by_day.items()},
                 "open_positions": {k: {n: str(v) for n, v in p.items()}
                                    for k, p in self.positions.items()},
                 "orders": len(self.orders)}
