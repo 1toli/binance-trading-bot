@@ -160,5 +160,5 @@ async def test_demo_risk_context_blocks_existing_position_without_both_protectio
         execution=Execution(), leverage=Decimal("1"),
         trading_enabled=True, user_authorized=True,
     )
-    with pytest.raises(RuntimeError, match="missing verified stop-loss/take-profit"):
+    with pytest.raises(RuntimeError, match="missing a matching verified stop-loss/take-profit"):
         await provider.build(snapshot, "20")
