@@ -47,4 +47,5 @@ class BinanceDemoRiskContextProvider:
             user_authorized=self.user_authorized,
             exchange_connected=True,
             account_reconciled=True,
+            available_balance=Decimal(account["availableBalance"]),
         )
