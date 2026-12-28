@@ -112,7 +112,9 @@ $("evaluate").onclick=async()=>{
   }catch(e){$("result").textContent="執行未完成："+e.message;}
   finally{$("evaluate").disabled=false;}
 };
-$("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};\nsetInterval(()=>{if(bearer)refreshMarket().catch(()=>{});},10000);\n$("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
+$("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};
+setInterval(()=>{if(bearer)refreshMarket().catch(()=>{});},10000);
+$("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
 $("demoAuthorize").onclick=async()=>{
   if(!window.confirm("確認啟動 AI 在幣安 Futures Demo 測試帳戶自動分析與下單？這不是實盤，但會持續產生測試交易，直到停止或撤銷授權。"))return;
   try{await api("/api/v2/demo/authorize",{method:"POST",body:JSON.stringify({authorized:true})});await refreshDemo();}
