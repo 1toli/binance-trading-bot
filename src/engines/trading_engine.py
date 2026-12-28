@@ -843,6 +843,10 @@ class TradingEngine:
         """開倉（線程安全）"""
         async with self._position_lock:
             try:
+                if not runtime_settings.trading_enabled:
+                    logger.warning("New entry blocked: runtime trading switch is disabled")
+                    return
+
                 # 🆕 冪等性檢查：防止短時間內重複下單
                 now = datetime.utcnow()
                 last_order_time = self._recent_orders.get(symbol)
@@ -1329,7 +1333,12 @@ class TradingEngine:
             self._account_balance = total
             self._available_balance = available
         except Exception as e:
-            logger.error(f"Failed to update Futures account info: {e}")
+            logger.critical(
+                "Futures account state unavailable; disabling new entries until "
+                "account connectivity is restored: %s", e
+            )
+            await runtime_settings.set_trading_enabled(False, changed_by="account_health_guard")
+            raise
 
     async def _sync_positions_from_binance(self):
         """啟動時從 USDⓈ-M Futures 實際持倉同步，避免使用現貨餘額推斷合約倉位。"""
@@ -1380,14 +1389,21 @@ class TradingEngine:
         for item in remote_positions:
             symbol = str(item.get("symbol", "")).upper()
             amount = Decimal(str(item.get("positionAmt") or "0"))
-            if not symbol or symbol not in tracked_symbols or amount == 0:
+            if not symbol or amount == 0:
                 continue
+            if symbol not in tracked_symbols:
+                raise RuntimeError(
+                    f"Untracked non-zero Futures position detected for {symbol}; "
+                    "add the symbol to the configured trading universe and reconcile it before startup."
+                )
 
             entry_price = Decimal(str(item.get("entryPrice") or "0"))
             mark_price = Decimal(str(item.get("markPrice") or "0"))
             if entry_price <= 0:
-                logger.warning(f"Skipping Futures position with invalid entry price: {symbol}")
-                continue
+                raise RuntimeError(
+                    f"Futures position {symbol} has an invalid entry price; "
+                    "refusing to start with an untracked position."
+                )
 
             remote[symbol] = {
                 "side": "LONG" if amount > 0 else "SHORT",
@@ -1425,6 +1441,8 @@ class TradingEngine:
                 if str(order.get("type", "")).upper() == "TAKE_PROFIT_MARKET"
                 and str(order.get("side", "")).upper() == exit_side
                 and str(order.get("closePosition", "")).lower() == "true"
+                and str(order.get("positionSide", "BOTH")).upper() == "BOTH"
+                and str(order.get("workingType", "MARK_PRICE")).upper() == "MARK_PRICE"
                 and str(order.get("status", "")).upper() == "NEW"
             ]
             if len(stop_orders) == 1 and len(take_profit_orders) == 1:
