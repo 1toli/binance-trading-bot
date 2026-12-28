@@ -286,7 +286,11 @@ class DataEngine:
                 await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
             self._private_last_reconciled_at = datetime.utcnow().isoformat()
         except Exception as exc:
-            logger.warning(f"Futures private REST reconciliation failed: {exc}")
+            logger.critical(
+                "Futures private REST reconciliation failed; private stream is not trusted: %s",
+                exc,
+            )
+            raise RuntimeError("Private Futures state reconciliation failed") from exc
 
     async def _private_reconcile_loop(self):
         """Refresh account fields absent from ACCOUNT_UPDATE every minute."""
