@@ -1,13 +1,20 @@
-"""Adapter interfaces for exchange, AI and audit persistence."""
+"""Adapter interfaces for market data, strategy, AI, execution and audit."""
 from __future__ import annotations
 from typing import Any, Mapping, Protocol, Sequence
 from .contracts import AIDecision, MarketSnapshot, StrategyEvidence
+from .risk import RiskContext
 
 class MarketDataPort(Protocol):
     async def snapshot(self, symbol: str, intervals: Sequence[str]) -> MarketSnapshot: ...
 
+class StrategyPort(Protocol):
+    async def evaluate(self, snapshot: MarketSnapshot) -> StrategyEvidence: ...
+
 class AIAnalysisPort(Protocol):
     async def analyze(self, snapshot: MarketSnapshot, evidence: StrategyEvidence) -> AIDecision: ...
+
+class RiskContextPort(Protocol):
+    async def build(self, symbol: str, proposed_notional: str) -> RiskContext: ...
 
 class ExchangeExecutionPort(Protocol):
     async def submit_entry(self, *, symbol: str, side: str, notional: str, client_order_id: str) -> Mapping[str, Any]: ...
