@@ -81,6 +81,7 @@ def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypa
     class FakeAutomation:
         def __init__(self):
             self.is_running = False
+            self.symbols = ("BTCUSDT",)
         @property
         def running(self):
             return self.is_running
