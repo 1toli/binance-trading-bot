@@ -8,6 +8,9 @@ class FakeExecution:
     async def reconcile_account(self):
         return {"available_balance": "1000", "realized_pnl": "0", "open_positions": {}}
 
+    async def prepare_symbol(self, *, symbol, leverage):
+        return {"symbol": symbol, "prepared": True}
+
 
 class FakeOrchestrator:
     async def evaluate_and_execute(self, *, symbol, proposed_notional):
