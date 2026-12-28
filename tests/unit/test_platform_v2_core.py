@@ -121,3 +121,11 @@ def test_risk_gate_rejects_negative_order_count():
     snapshot, strategy, ai, context, limits = fixture_objects()
     bad = RiskContext(**{**context.__dict__, "open_order_count_last_minute": -1})
     assert not RiskGate(limits).evaluate(snapshot, strategy, ai, bad).approved
+
+
+def test_risk_gate_checks_available_margin_balance():
+    snapshot, strategy, ai, context, limits = fixture_objects()
+    poor = RiskContext(**{**context.__dict__, "available_balance": Decimal("10")})
+    result = RiskGate(limits).evaluate(snapshot, strategy, ai, poor)
+    assert not result.approved
+    assert "Insufficient available balance" in result.reason
