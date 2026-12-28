@@ -5,7 +5,7 @@ import asyncio
 import re
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from .orchestrator import TradingOrchestrator
 from .audit import SQLiteAuditLog
@@ -14,7 +14,8 @@ from .audit import SQLiteAuditLog
 class AutonomousTradingLoop:
     def __init__(self, *, orchestrator: TradingOrchestrator,
                  audit: SQLiteAuditLog, symbols: tuple[str, ...],
-                 proposed_notional: Decimal, interval_seconds: int = 60):
+                 proposed_notional: Decimal, interval_seconds: int = 60,
+                 maintenance: Callable[[], Awaitable[Any]] | None = None):
         normalized = tuple(dict.fromkeys(s.strip().upper() for s in symbols if s.strip()))
         if not normalized or any(not re.fullmatch(r"[A-Z0-9]{2,16}USDT", s) for s in normalized):
             raise ValueError("At least one USDT perpetual symbol is required")
@@ -27,6 +28,7 @@ class AutonomousTradingLoop:
         self.symbols = normalized
         self.proposed_notional = proposed_notional
         self.interval_seconds = interval_seconds
+        self.maintenance = maintenance
         self.last_cycle_at: datetime | None = None
         self.last_results: dict[str, Any] = {}
         self.last_error: str | None = None
@@ -52,6 +54,20 @@ class AutonomousTradingLoop:
     async def _run(self) -> None:
         while not self._stop.is_set():
             self.last_cycle_at = datetime.now(timezone.utc)
+            if self.maintenance is not None:
+                try:
+                    maintenance_result = await self.maintenance()
+                    await self.audit.record("autonomous_protection_maintenance", {
+                        "result": maintenance_result,
+                    })
+                except Exception as exc:
+                    self.last_error = type(exc).__name__
+                    try:
+                        await self.audit.record("autonomous_protection_maintenance_error", {
+                            "error_type": type(exc).__name__,
+                        })
+                    except Exception:
+                        pass
             for symbol in self.symbols:
                 if self._stop.is_set():
                     break
