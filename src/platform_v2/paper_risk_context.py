@@ -25,7 +25,7 @@ class PaperRiskContextProvider:
             now=now,
             current_position_notional=current_notional,
             proposed_notional=Decimal(proposed_notional),
-            daily_realized_pnl=self.execution.realized_pnl,
+            daily_realized_pnl=self.execution.realized_pnl_by_day.get(now.date().isoformat(), Decimal("0")),
             leverage=self.leverage,
             open_order_count_last_minute=self.execution.count_orders_last_minute(now),
             trading_enabled=self.trading_enabled,
