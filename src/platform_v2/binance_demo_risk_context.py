@@ -19,7 +19,7 @@ class BinanceDemoRiskContextProvider:
 
     async def build(self, snapshot: MarketSnapshot, proposed_notional: str) -> RiskContext:
         snapshot.validate()
-        account = await self.execution.reconcile_account()
+        account = await self.execution.reconcile_account(symbol=snapshot.symbol)
         if not account.get("reconciled") or not account.get("canTrade"):
             raise RuntimeError("Futures Demo account is unavailable or not tradable")
         current_notional = Decimal("0")
