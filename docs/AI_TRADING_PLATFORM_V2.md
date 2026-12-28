@@ -54,7 +54,7 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前已增加独立 Futures Demo runtime、Demo 状态/分析执行 API，以及手机端授权与撤销按钮。Demo 默认关闭；只有服务器设置 V2_DEMO_ENABLED=true 并配置 BINANCE_FUTURES_DEMO_API_KEY / BINANCE_FUTURES_DEMO_API_SECRET 后才会初始化；用户仍须在手机后台明确点击“授权并启动 Demo 自动交易”，默认 user_authorized=false。授权后，顺序式循环按 V2_DEMO_SYMBOLS（默认 BTCUSDT）、V2_DEMO_ORDER_NOTIONAL（默认 25 USDT）和 V2_DEMO_SCAN_INTERVAL_SECONDS（默认 60 秒）周期执行 AI 评估；撤销授权会先关闭授权，再停止循环。为防止周期性重复加仓，已有持仓时禁止 scale-in，只有 AI CLOSE 路径可以自动 reduce-only 平仓。V2_DEMO_LEVERAGE 必须与交易所该交易对实际杠杆一致，且当前风险上下文仅支持单向持仓、逐仓和单资产保证金。当前已实现成交后安装并核验 close-all 止损/止盈 Algo 订单；若任一保护腿失败会返回人工介入状态，并在已有仓位缺少两类保护单时拒绝新开仓。仍未完成：Demo 端到端真实订单验证、持久化订单生命周期/部分成交和断线未知订单恢复、保护单触发后的后台自动清理、WebSocket 行情流接入与重连补数、长期运行与异常恢复验收、后台部署验收及主网执行。当前虽已具备 Demo 自主循环、AI CLOSE 和成交后保护单的代码路径，但尚未在真实 Demo 账户完成端到端验证，也未完成长期运行与恢复验收，因此不能用于实盘。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前已增加独立 Futures Demo runtime、Demo 状态/分析执行 API，以及手机端授权与撤销按钮。Demo 默认关闭；只有服务器设置 V2_DEMO_ENABLED=true 并配置 BINANCE_FUTURES_DEMO_API_KEY / BINANCE_FUTURES_DEMO_API_SECRET 后才会初始化；用户仍须在手机后台明确点击“授权并启动 Demo 自动交易”，默认 user_authorized=false。授权后，顺序式循环按 V2_DEMO_SYMBOLS（默认 BTCUSDT）、V2_DEMO_ORDER_NOTIONAL（默认 25 USDT）和 V2_DEMO_SCAN_INTERVAL_SECONDS（默认 60 秒）周期执行 AI 评估；点击授权时会先逐个检查并在无持仓/挂单时将交易对切换为逐仓、设置目标杠杆并复核；若账户为双向持仓/多资产模式或存在不允许修改的持仓/挂单，会拒绝启动。撤销授权会先关闭授权，再停止循环。为防止周期性重复加仓，已有持仓时禁止 scale-in，只有 AI CLOSE 路径可以自动 reduce-only 平仓；未完成的交易所订单会阻止新开仓，避免网络异常后重复提交。V2_DEMO_LEVERAGE 必须与交易所该交易对实际杠杆一致，且当前风险上下文仅支持单向持仓、逐仓和单资产保证金。当前已实现成交后安装并核验 close-all 止损/止盈 Algo 订单；若任一保护腿失败会返回人工介入状态，并在已有仓位缺少两类保护单时拒绝新开仓。仍未完成：Demo 端到端真实订单验证、持久化订单生命周期/部分成交和断线未知订单恢复、WebSocket 行情流接入与重连补数、长期运行与异常恢复验收、后台部署验收及主网执行。当前虽已具备 Demo 自主循环、AI CLOSE 和成交后保护单的代码路径，但尚未在真实 Demo 账户完成端到端验证，也未完成长期运行与恢复验收，因此不能用于实盘。
 
 
 ## Paper 模式启动
@@ -86,3 +86,5 @@ uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
 
 
 Demo 自主循环只在手机端明确授权后启动。撤销授权会把风控上下文的授权标志先设为 false，再请求循环停止；编排器还会在下单前重新读取授权和账户状态。每个交易对同一时间只允许一个持仓，不自动金字塔加仓；AI 输出 CLOSE 时会读取交易所真实持仓数量并走 reduce-only 平仓路径。循环运行期间禁用同一交易对的手动重复评估接口。
+
+Demo 自动授权前会调用币安 Futures 接口为无仓位、无挂单的交易对设置逐仓和指定杠杆；如果已有仓位/订单，不会强行修改设置。授权所需的 API key 应只授予 Futures 交易及读取权限，不要开启提现权限。
