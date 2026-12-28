@@ -8,7 +8,7 @@ async def test_public_stream_builds_combined_stream_url_and_reports_health():
         received.append(event)
     stream = BinanceUsdMFuturesStream(symbol="BTCUSDT", intervals=("5m", "15m"),
                                        testnet=True, on_event=handler)
-    assert stream.url.startswith("wss://stream.binancefuture.com/stream?")
+    assert stream.url.startswith("wss://demo-fstream.binance.com/stream?")
     assert "btcusdt@kline_5m" in stream.url
     assert "btcusdt@markPrice@1s" in stream.url
     await stream._dispatch({"e": "markPriceUpdate", "p": "100"})
