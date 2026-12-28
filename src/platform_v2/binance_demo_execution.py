@@ -150,6 +150,10 @@ class BinanceFuturesDemoExecution:
         day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         income = await self._request("GET", "/fapi/v1/income",
                                      {"startTime": int(day_start.timestamp() * 1000), "limit": 1000}, signed=True)
+        if len(income) >= 1000:
+            raise BinanceDemoExecutionError("Daily income history is truncated; risk context cannot be trusted")
+        if len(recent) >= 100:
+            raise BinanceDemoExecutionError("Recent order history is truncated; order-rate gate cannot be trusted")
         daily_pnl = sum((Decimal(x.get("income", "0")) for x in income
                          if x.get("incomeType") in {"REALIZED_PNL", "COMMISSION", "FUNDING_FEE"}), Decimal("0"))
         return {
