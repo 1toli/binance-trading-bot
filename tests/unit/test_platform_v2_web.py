@@ -1,7 +1,9 @@
 from decimal import Decimal
+from datetime import datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 import src.platform_v2.web as web
+from src.platform_v2.contracts import Candle, MarketSnapshot
 
 
 class FakeExecution:
@@ -23,9 +25,17 @@ class FakeOrchestrator:
         return {"status": "submitted", "symbol": symbol, "notional": str(proposed_notional)}
 
 
+class FakeMarket:
+    async def snapshot(self, symbol, intervals):
+        now = datetime.now(timezone.utc)
+        candle = Candle(symbol, "5m", now, now, Decimal("99"), Decimal("101"),
+                        Decimal("98"), Decimal("100"), Decimal("10"), True)
+        return MarketSnapshot(symbol, now, {"5m": (candle,)}, Decimal("100"), "test")
+
 class FakeRuntime:
     execution = FakeExecution()
     orchestrator = FakeOrchestrator()
+    market = FakeMarket()
 
     async def close(self):
         pass
@@ -48,6 +58,9 @@ def test_mobile_api_requires_bearer_and_is_paper_only(monkeypatch, token):
         assert response.status_code == 200
         assert response.json()["mode"] == "PAPER"
         assert response.json()["demo_enabled"] is False
+        market = client.get("/api/v2/market/snapshot?symbol=BTCUSDT", headers=headers)
+        assert market.status_code == 200
+        assert market.json()["mark_price"] == "100"
         result = client.post("/api/v2/evaluate", headers=headers,
                              json={"symbol": "btcusdt", "proposed_notional": "20"})
         assert result.status_code == 200
