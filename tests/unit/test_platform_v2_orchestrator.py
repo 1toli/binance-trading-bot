@@ -129,3 +129,75 @@ async def test_orchestrator_surfaces_protection_failure_after_entry():
         symbol="BTCUSDT", proposed_notional=Decimal("100"),
     )
     assert result["status"] == "protection_failed_manual_intervention"
+
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_executes_ai_close_from_reconciled_exchange_quantity():
+    class CloseAI:
+        async def analyze(self, snapshot, evidence):
+            return AIDecision(TradeAction.CLOSE, Decimal("0.95"), "exit signal", "fake",
+                              input_fingerprint="close-snapshot-1")
+
+    class PositionContext:
+        async def build(self, snapshot, proposed_notional):
+            return RiskContext(datetime.now(timezone.utc), Decimal("100"),
+                               Decimal(proposed_notional), Decimal("0"), Decimal("2"),
+                               0, True, True, True, True)
+
+    class PositionExecution(FakeExecution):
+        def __init__(self):
+            super().__init__()
+            self.closed = []
+        async def reconcile_account(self):
+            return {"reconciled": True, "dualSidePosition": False,
+                    "positions": [{"symbol": "BTCUSDT", "positionAmt": "0.015"}]}
+        async def close_position(self, **kwargs):
+            self.closed.append(kwargs)
+            return {"status": "FILLED", "orderId": 10}
+
+    execution = PositionExecution()
+    service = TradingOrchestrator(
+        market=FakeMarket(), strategy=FakeStrategy(), ai=CloseAI(),
+        risk_context=PositionContext(),
+        risk_gate=RiskGate(RiskLimits(Decimal("500"), Decimal("50"), Decimal("5"))),
+        execution=execution, audit=FakeAudit(), intervals=("5m",),
+    )
+    result = await service.evaluate_and_execute(
+        symbol="BTCUSDT", proposed_notional=Decimal("100"),
+    )
+    assert result["status"] == "closed"
+    assert result["action"] == "CLOSE"
+    assert execution.closed[0]["quantity"] == "0.015"
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_never_closes_when_user_authorization_is_revoked():
+    class CloseAI:
+        async def analyze(self, snapshot, evidence):
+            return AIDecision(TradeAction.CLOSE, Decimal("0.95"), "exit signal", "fake")
+
+    class UnauthorizedContext:
+        async def build(self, snapshot, proposed_notional):
+            return RiskContext(datetime.now(timezone.utc), Decimal("100"),
+                               Decimal(proposed_notional), Decimal("0"), Decimal("2"),
+                               0, True, False, True, True)
+
+    class PositionExecution(FakeExecution):
+        async def reconcile_account(self):
+            return {"reconciled": True, "dualSidePosition": False,
+                    "positions": [{"symbol": "BTCUSDT", "positionAmt": "0.01"}]}
+        async def close_position(self, **kwargs):
+            raise AssertionError("Close must not be submitted without authorization")
+
+    service = TradingOrchestrator(
+        market=FakeMarket(), strategy=FakeStrategy(), ai=CloseAI(),
+        risk_context=UnauthorizedContext(),
+        risk_gate=RiskGate(RiskLimits(Decimal("500"), Decimal("50"), Decimal("5"))),
+        execution=PositionExecution(), audit=FakeAudit(), intervals=("5m",),
+    )
+    result = await service.evaluate_and_execute(
+        symbol="BTCUSDT", proposed_notional=Decimal("100"),
+    )
+    assert result["status"] == "rejected"
+    assert result["action"] == "CLOSE"
