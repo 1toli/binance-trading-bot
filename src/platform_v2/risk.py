@@ -20,6 +20,7 @@ class RiskContext:
     account_reconciled: bool
     available_balance: Decimal | None = None
     protection_verified: bool = True
+    pending_orders: bool = False
 
 @dataclass(frozen=True)
 class RiskResult:
@@ -59,6 +60,8 @@ class RiskGate:
             return reject("Risk context contains a non-finite or invalid decimal")
         if context.open_order_count_last_minute < 0:
             return reject("Open order count cannot be negative")
+        if context.pending_orders:
+            return reject("An exchange order is still pending; reconcile before another entry")
         age = (context.now - snapshot.observed_at).total_seconds()
         if age < -2 or age > self.limits.max_snapshot_age_seconds:
             return reject("Market snapshot is stale or from the future")
