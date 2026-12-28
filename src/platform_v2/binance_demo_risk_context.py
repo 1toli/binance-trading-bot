@@ -45,9 +45,22 @@ class BinanceDemoRiskContextProvider:
                 if str(order.get("clientAlgoId", "")).startswith("v2p_")
                 and order.get("algoStatus") == "NEW"
             ]
-            order_types = {order.get("orderType") for order in active_protection}
-            if not {"STOP_MARKET", "TAKE_PROFIT_MARKET"}.issubset(order_types):
-                raise RuntimeError("Existing Demo position is missing verified stop-loss/take-profit protection")
+            stop_prefixes = {
+                str(order.get("clientAlgoId", ""))[:-3]
+                for order in active_protection
+                if order.get("orderType") == "STOP_MARKET"
+                and str(order.get("clientAlgoId", "")).endswith("_sl")
+                and order.get("closePosition") is True
+            }
+            take_prefixes = {
+                str(order.get("clientAlgoId", ""))[:-3]
+                for order in active_protection
+                if order.get("orderType") == "TAKE_PROFIT_MARKET"
+                and str(order.get("clientAlgoId", "")).endswith("_tp")
+                and order.get("closePosition") is True
+            }
+            if not stop_prefixes.intersection(take_prefixes):
+                raise RuntimeError("Existing Demo position is missing a matching verified stop-loss/take-profit pair")
         return RiskContext(
             now=datetime.now(timezone.utc),
             current_position_notional=current_notional,
