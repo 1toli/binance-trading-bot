@@ -68,9 +68,24 @@ def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypa
     async def noop(*args, **kwargs):
         return None
 
+    class FakeAutomation:
+        def __init__(self):
+            self.is_running = False
+        @property
+        def running(self):
+            return self.is_running
+        async def start(self):
+            self.is_running = True
+        async def stop(self):
+            self.is_running = False
+        def status(self):
+            return {"running": self.is_running, "symbols": ["BTCUSDT"],
+                    "interval_seconds": 60, "last_results": {}}
+
     class DemoRuntime(FakeRuntime):
         risk_context = RiskContext()
         audit = type("Audit", (), {"record": noop})()
+        automation = FakeAutomation()
 
     async def demo_factory(**kwargs):
         assert kwargs["trading_enabled"] is True
