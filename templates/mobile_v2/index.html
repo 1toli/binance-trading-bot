@@ -37,6 +37,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <div class="muted" id="positions" style="margin-top:12px">尚未讀取帳戶</div>
 </div>
 <div class="card">
+  <h3 style="margin:0">USDT 永續行情（每 10 秒刷新）</h3>
+  <div class="value" id="marketPrice">—</div>
+  <div class="muted" id="marketUpdated">尚未讀取行情</div>
+  <button class="secondary" id="marketRefresh">刷新行情</button>
+</div>
+<div class="card">
   <h3 style="margin:0">AI 行情分析與紙面執行</h3>
   <label for="symbol">USDT 永續交易對</label>
   <input id="symbol" value="BTCUSDT" autocapitalize="characters">
