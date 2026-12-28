@@ -855,6 +855,21 @@ class TradingEngine:
                         )
                         return
 
+                # Reconcile every existing live position before allowing
+                # another entry. One unprotected/unknown position blocks all
+                # additional exposure until an operator restores its protection.
+                if not runtime_settings.dry_run:
+                    unsafe_positions = [
+                        item.symbol for item in self._positions.values()
+                        if not item.protective_orders_ready
+                    ]
+                    if unsafe_positions:
+                        logger.critical(
+                            "New entry blocked: positions have unconfirmed protective orders: %s",
+                            ", ".join(sorted(unsafe_positions)),
+                        )
+                        return
+
                 # 再次檢查是否已有持倉（防止競爭條件）
                 if symbol in self._positions:
                     logger.warning(f"Position for {symbol} already exists, skipping open")
@@ -1330,7 +1345,13 @@ class TradingEngine:
                 f"updated={len(result.get('updated', []))}"
             )
         except Exception as e:
-            logger.error(f"Failed to sync Futures positions: {e}")
+            logger.critical(
+                "Startup Futures position/protection reconciliation failed; "
+                "engine startup must stop to prevent untracked exposure: %s", e
+            )
+            raise RuntimeError(
+                "Futures position reconciliation failed; automatic trading is blocked."
+            ) from e
 
     async def sync_positions_manual(self) -> Dict[str, Any]:
         """將本地追蹤狀態與 Binance USDⓈ-M Futures 實際持倉同步。"""
@@ -1395,6 +1416,8 @@ class TradingEngine:
                 if str(order.get("type", "")).upper() == "STOP_MARKET"
                 and str(order.get("side", "")).upper() == exit_side
                 and str(order.get("closePosition", "")).lower() == "true"
+                and str(order.get("positionSide", "BOTH")).upper() == "BOTH"
+                and str(order.get("workingType", "MARK_PRICE")).upper() == "MARK_PRICE"
                 and str(order.get("status", "")).upper() == "NEW"
             ]
             take_profit_orders = [
