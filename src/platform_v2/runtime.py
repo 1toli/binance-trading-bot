@@ -1,6 +1,7 @@
 """Composition roots for isolated paper and Binance Futures Demo runtimes."""
 from __future__ import annotations
 from dataclasses import dataclass
+import os
 from decimal import Decimal
 
 from .anthropic_analyst import AnthropicMarketAnalyst
@@ -98,6 +99,9 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
         execution=execution,
         audit=audit,
         intervals=intervals,
+        protection=execution,
+        stop_loss_pct=Decimal(os.getenv("V2_DEMO_STOP_LOSS_PCT", "0.01")),
+        take_profit_pct=Decimal(os.getenv("V2_DEMO_TAKE_PROFIT_PCT", "0.02")),
     )
     return DemoRuntime(orchestrator=orchestrator, market=market,
                        audit=audit, execution=execution, risk_context=context)
