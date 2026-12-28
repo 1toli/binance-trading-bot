@@ -17,7 +17,7 @@ class BinanceUsdMFuturesStream:
             raise ValueError("Symbol and intervals are required")
         self.symbol = symbol.lower()
         self.intervals = intervals
-        self.base_url = ("wss://stream.binancefuture.com" if testnet
+        self.base_url = ("wss://demo-fstream.binance.com" if testnet
                          else "wss://fstream.binance.com")
         streams = [f"{self.symbol}@kline_{interval}" for interval in intervals]
         streams.append(f"{self.symbol}@markPrice@1s")
