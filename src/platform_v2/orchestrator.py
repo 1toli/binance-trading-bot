@@ -48,6 +48,51 @@ class TradingOrchestrator:
             decision = await self.ai.analyze(snapshot, evidence)
             decision.validate()
             context = await self.risk_context.build(snapshot, str(proposed_notional))
+            if decision.action == TradeAction.CLOSE:
+                if not (context.trading_enabled and context.user_authorized
+                        and context.exchange_connected and context.account_reconciled):
+                    return {"status": "rejected", "action": "CLOSE",
+                            "reason": "Authorized, connected and reconciled exit path is required"}
+                account = await self.execution.reconcile_account()
+                if account.get("reconciled", True) is not True:
+                    return {"status": "rejected", "action": "CLOSE",
+                            "reason": "Account reconciliation is not confirmed"}
+                if account.get("dualSidePosition", False):
+                    return {"status": "rejected", "action": "CLOSE",
+                            "reason": "Hedge mode is not supported by the automatic close adapter"}
+                position = None
+                if isinstance(account.get("positions"), list):
+                    position = next((p for p in account["positions"]
+                                     if p.get("symbol") == symbol.upper()
+                                     and Decimal(str(p.get("positionAmt", "0"))) != 0), None)
+                    quantity = abs(Decimal(str(position["positionAmt"]))) if position else Decimal("0")
+                    position_fingerprint = str(position.get("positionAmt", "")) if position else "flat"
+                else:
+                    paper_positions = account.get("open_positions", {})
+                    position = paper_positions.get(symbol.upper()) or paper_positions.get(symbol)
+                    quantity = abs(Decimal(str(position.get("quantity", "0")))) if position else Decimal("0")
+                    position_fingerprint = str(position.get("quantity", "")) if position else "flat"
+                if position is None or quantity <= 0:
+                    return {"status": "no_position", "action": "CLOSE",
+                            "reason": "No open position exists for this symbol"}
+                fingerprint = decision.input_fingerprint or snapshot.observed_at.isoformat()
+                close_digest = hashlib.sha256(
+                    f"{symbol}|{fingerprint}|{position_fingerprint}|CLOSE".encode()
+                ).hexdigest()[:32]
+                client_order_id = f"v2c_{close_digest}"
+                submission_started = True
+                close_order = await self.execution.close_position(
+                    symbol=symbol, quantity=str(quantity),
+                    reference_price=str(snapshot.mark_price),
+                    client_order_id=client_order_id,
+                )
+                await self.audit.record("position_close_result", {
+                    "symbol": symbol, "client_order_id": client_order_id,
+                    "result": dict(close_order),
+                })
+                return {"status": "closed" if close_order.get("status") == "FILLED" else "close_submitted",
+                        "action": "CLOSE", "client_order_id": client_order_id,
+                        "exchange_result": dict(close_order)}
             result = self.risk_gate.evaluate(snapshot, evidence, decision, context)
             await self.audit.record("risk_evaluated", {
                 "symbol": symbol, "action": result.action.value,
