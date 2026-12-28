@@ -153,7 +153,10 @@ async def test_cleanup_verifies_order_remains_open_after_cancel_error(
 
 @pytest.mark.asyncio
 async def test_filled_stop_cancels_take_profit_sibling(demo_settings, monkeypatch):
-    lookup = AsyncMock(return_value={"status": "FILLED", "orderId": 801})
+    lookup = AsyncMock(side_effect=[
+        {"status": "FILLED", "orderId": 801},
+        {"status": "NEW", "orderId": 802},
+    ])
     cancel = AsyncMock(return_value={"status": "CANCELED"})
     monkeypatch.setattr(binance_futures_client, "get_order", lookup)
     monkeypatch.setattr(binance_futures_client, "cancel_order", cancel)
