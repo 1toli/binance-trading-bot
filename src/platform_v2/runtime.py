@@ -1,9 +1,12 @@
-"""Explicit paper-only composition root for the V2 analysis pipeline."""
+"""Composition roots for isolated paper and Binance Futures Demo runtimes."""
 from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
+
 from .anthropic_analyst import AnthropicMarketAnalyst
 from .audit import SQLiteAuditLog
+from .binance_demo_execution import BinanceFuturesDemoExecution
+from .binance_demo_risk_context import BinanceDemoRiskContextProvider
 from .binance_market_data import BinanceUsdMFuturesMarketData
 from .contracts import RiskLimits
 from .orchestrator import TradingOrchestrator
@@ -11,6 +14,7 @@ from .paper_execution import PaperExecutionAdapter
 from .paper_risk_context import PaperRiskContextProvider
 from .risk import RiskGate
 from .strategy import MultiTimeframeTrendStrategy
+
 
 @dataclass
 class PaperRuntime:
@@ -21,6 +25,20 @@ class PaperRuntime:
 
     async def close(self) -> None:
         await self.market.close()
+
+
+@dataclass
+class DemoRuntime:
+    """Separate demo-only runtime; its execution adapter hardcodes Binance Demo URL."""
+    orchestrator: TradingOrchestrator
+    market: BinanceUsdMFuturesMarketData
+    audit: SQLiteAuditLog
+    execution: BinanceFuturesDemoExecution
+
+    async def close(self) -> None:
+        await self.market.close()
+        await self.execution.close()
+
 
 async def create_paper_runtime(*, anthropic_api_key: str,
                                risk_limits: RiskLimits,
@@ -47,3 +65,38 @@ async def create_paper_runtime(*, anthropic_api_key: str,
     )
     return PaperRuntime(orchestrator=orchestrator, market=market,
                         audit=audit, execution=execution)
+
+
+async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
+                              binance_api_secret: str, risk_limits: RiskLimits,
+                              leverage: Decimal, trading_enabled: bool,
+                              user_authorized: bool, model: str = "claude-sonnet-4-5",
+                              audit_path: str = "data/platform_v2_demo_audit.sqlite3",
+                              intervals: tuple[str, ...] = ("5m", "15m", "1h")) -> DemoRuntime:
+    """Create a Futures Demo-only pipeline. Mainnet URL cannot be configured here."""
+    if not binance_api_key or not binance_api_secret:
+        raise ValueError("Binance Futures Demo API credentials are required")
+    if not trading_enabled or not user_authorized:
+        raise ValueError("Demo execution requires both explicit enable and user authorization")
+    market = BinanceUsdMFuturesMarketData(testnet=True)
+    execution = BinanceFuturesDemoExecution(
+        api_key=binance_api_key, api_secret=binance_api_secret,
+    )
+    context = BinanceDemoRiskContextProvider(
+        execution=execution, leverage=leverage,
+        trading_enabled=trading_enabled, user_authorized=user_authorized,
+    )
+    audit = SQLiteAuditLog(audit_path)
+    await audit.initialize()
+    orchestrator = TradingOrchestrator(
+        market=market,
+        strategy=MultiTimeframeTrendStrategy(required_intervals=intervals),
+        ai=AnthropicMarketAnalyst(api_key=anthropic_api_key, model=model),
+        risk_context=context,
+        risk_gate=RiskGate(risk_limits),
+        execution=execution,
+        audit=audit,
+        intervals=intervals,
+    )
+    return DemoRuntime(orchestrator=orchestrator, market=market,
+                       audit=audit, execution=execution)
