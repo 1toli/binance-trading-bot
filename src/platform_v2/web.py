@@ -19,6 +19,10 @@ from .runtime import PaperRuntime, DemoRuntime, create_paper_runtime, create_dem
 _TOKEN = HTTPBearer(auto_error=False)
 
 
+class DemoAuthorizationRequest(BaseModel):
+    authorized: bool
+
+
 class EvaluateRequest(BaseModel):
     symbol: str
     proposed_notional: Decimal
@@ -80,15 +84,12 @@ def create_app() -> FastAPI:
         )
         demo_runtime = None
         demo_enabled = _env_flag("V2_DEMO_ENABLED")
-        demo_authorized = _env_flag("V2_DEMO_USER_AUTHORIZED")
         try:
             if demo_enabled:
                 demo_key = os.getenv("BINANCE_FUTURES_DEMO_API_KEY", "")
                 demo_secret = os.getenv("BINANCE_FUTURES_DEMO_API_SECRET", "")
                 if not demo_key or not demo_secret:
                     raise RuntimeError("Demo is enabled but Futures Demo API credentials are missing")
-                if not demo_authorized:
-                    raise RuntimeError("Demo is enabled but V2_DEMO_USER_AUTHORIZED is not true")
                 demo_runtime = await create_demo_runtime(
                     anthropic_api_key=api_key,
                     binance_api_key=demo_key,
@@ -96,13 +97,12 @@ def create_app() -> FastAPI:
                     risk_limits=limits,
                     leverage=Decimal(os.getenv("V2_DEMO_LEVERAGE", "1")),
                     trading_enabled=True,
-                    user_authorized=True,
+                    user_authorized=False,
                     audit_path=os.getenv("V2_DEMO_AUDIT_PATH", "data/platform_v2_demo_audit.sqlite3"),
                 )
             app.state.runtime = runtime
             app.state.demo_runtime = demo_runtime
             app.state.demo_enabled = demo_enabled
-            app.state.demo_authorized = demo_authorized
             app.state.dashboard_token = dashboard_token
             yield
         finally:
@@ -141,6 +141,18 @@ def create_app() -> FastAPI:
         return {"mode": "FUTURES_DEMO", "enabled": True, "authorized": True,
                 "tradable": bool(account.get("canTrade")) and account.get("reconciled") is True,
                 "account": account}
+
+    @app.post("/api/v2/demo/authorize", dependencies=[Depends(_authorized)])
+    async def demo_authorize(payload: DemoAuthorizationRequest, request: Request) -> dict[str, Any]:
+        runtime: DemoRuntime | None = request.app.state.demo_runtime
+        if runtime is None:
+            raise HTTPException(status_code=409, detail="Futures Demo is disabled on the server")
+        runtime.risk_context.user_authorized = payload.authorized
+        await runtime.audit.record("demo_user_authorization_changed", {
+            "authorized": payload.authorized,
+        })
+        return {"mode": "FUTURES_DEMO", "authorized": payload.authorized,
+                "message": "Authorization enabled" if payload.authorized else "Authorization revoked"}
 
     @app.post("/api/v2/demo/evaluate", dependencies=[Depends(_authorized)])
     async def demo_evaluate(payload: EvaluateRequest, request: Request) -> dict[str, Any]:
