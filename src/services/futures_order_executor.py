@@ -355,6 +355,8 @@ class FuturesOrderExecutor:
             # runtime kill switch. Revocation waits for an in-flight submission,
             # and no later entry can pass this gate. Reduce-only exits remain allowed.
             async with runtime_settings.entry_execution_lock:
+                if not order.reduce_only and (runtime_settings.dry_run or settings.DRY_RUN):
+                    return self._failure("Dry-run mode was enabled before order submission.")
                 if not order.reduce_only and not runtime_settings.trading_enabled:
                     return self._failure("Trading authorization was revoked before order submission.")
                 if not order.reduce_only and not settings.BINANCE_TESTNET and not runtime_settings.live_ai_authorized:
