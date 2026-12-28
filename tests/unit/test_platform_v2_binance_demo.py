@@ -206,3 +206,49 @@ async def test_demo_protection_maintenance_cancels_orphan_orders_when_flat():
     result = await adapter.maintain_protection()
     assert result["BTCUSDT"]["status"] == "orphan_protection_cancelled"
     assert cancelled == [("BTCUSDT", "v2p_old_sl")]
+
+
+
+@pytest.mark.asyncio
+async def test_demo_prepare_symbol_sets_isolated_margin_and_leverage_when_flat():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    reads = 0
+    async def reconcile(symbol=None):
+        nonlocal reads
+        reads += 1
+        margin = "cross" if reads == 1 else "isolated"
+        leverage = "2" if reads == 1 else "3"
+        return {
+            "dualSidePosition": False, "multiAssetsMargin": False,
+            "positions": [], "openOrders": [], "openAlgoOrders": [],
+            "positionSettings": [{"symbol": "BTCUSDT", "marginType": margin,
+                                  "leverage": leverage}],
+        }
+    calls = []
+    async def request(method, path, params=None, signed=False):
+        calls.append((method, path, params))
+        return {"symbol": "BTCUSDT"}
+    adapter.reconcile_account = reconcile
+    adapter._request = request
+    result = await adapter.prepare_symbol(symbol="BTCUSDT", leverage=Decimal("3"))
+    assert result["prepared"] is True
+    assert [call[1] for call in calls] == ["/fapi/v1/marginType", "/fapi/v1/leverage"]
+
+
+@pytest.mark.asyncio
+async def test_demo_prepare_symbol_never_changes_settings_with_existing_exposure():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    async def reconcile(symbol=None):
+        return {
+            "dualSidePosition": False, "multiAssetsMargin": False,
+            "positions": [{"symbol": "BTCUSDT", "positionAmt": "0.01"}],
+            "openOrders": [], "openAlgoOrders": [],
+            "positionSettings": [{"symbol": "BTCUSDT", "marginType": "cross",
+                                  "leverage": "2"}],
+        }
+    async def request(*args, **kwargs):
+        raise AssertionError("Must not mutate settings while exposure exists")
+    adapter.reconcile_account = reconcile
+    adapter._request = request
+    with pytest.raises(Exception, match="Existing exposure/orders"):
+        await adapter.prepare_symbol(symbol="BTCUSDT", leverage=Decimal("3"))
