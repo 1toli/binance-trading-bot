@@ -51,7 +51,7 @@ class BinanceDemoRiskContextProvider:
                 for order in active_protection
                 if order.get("orderType") == "STOP_MARKET"
                 and str(order.get("clientAlgoId", "")).endswith("_sl")
-                and order.get("closePosition") is True
+                and str(order.get("closePosition", "")).lower() == "true"
             }
             take_prefixes = {
                 str(order.get("clientAlgoId", ""))[:-3]
