@@ -314,6 +314,57 @@ class BinanceFuturesDemoExecution:
 
         return {"verified": True, "stop_loss": existing_stop, "take_profit": existing_take}
 
+
+    async def maintain_protection(self, *, stop_loss_pct: Decimal = Decimal("0.01"),
+                                  take_profit_pct: Decimal = Decimal("0.02")) -> dict[str, Any]:
+        """Repair missing protection pairs and cancel V2 protection orders for flat symbols."""
+        account = await self.reconcile_account()
+        positions = {
+            str(p["symbol"]): p for p in account.get("positions", [])
+            if Decimal(str(p.get("positionAmt", "0"))) != 0
+        }
+        algo_orders = account.get("openAlgoOrders", [])
+        outcomes: dict[str, Any] = {}
+        by_symbol: dict[str, list[dict[str, Any]]] = {}
+        for order in algo_orders:
+            symbol = str(order.get("symbol", "")).upper()
+            if str(order.get("clientAlgoId", "")).startswith("v2p_"):
+                by_symbol.setdefault(symbol, []).append(order)
+
+        for symbol, orders in by_symbol.items():
+            if symbol not in positions:
+                for order in orders:
+                    client_id = str(order.get("clientAlgoId", ""))
+                    await self._cancel_algo_order(symbol, client_id)
+                outcomes[symbol] = {"status": "orphan_protection_cancelled"}
+        for symbol, position in positions.items():
+            orders = by_symbol.get(symbol, [])
+            prefixes = {
+                str(order.get("clientAlgoId", ""))[:-3]
+                for order in orders
+                if str(order.get("clientAlgoId", "")).endswith(("_sl", "_tp"))
+            }
+            if len(prefixes) > 1:
+                outcomes[symbol] = {"status": "manual_reconciliation_required",
+                                    "reason": "Multiple V2 protection pairs are open"}
+                continue
+            if prefixes:
+                prefix = next(iter(prefixes))
+            else:
+                seed = f"{symbol}|{position.get('positionAmt')}|{position.get('entryPrice')}"
+                prefix = "v2p_" + hashlib.sha256(seed.encode()).hexdigest()[:20]
+            try:
+                result = await self.protect_position(
+                    symbol=symbol, stop_loss_pct=stop_loss_pct,
+                    take_profit_pct=take_profit_pct,
+                    client_order_id_prefix=prefix,
+                )
+                outcomes[symbol] = {"status": "protected", "verified": result["verified"]}
+            except Exception as exc:
+                outcomes[symbol] = {"status": "protection_error",
+                                    "error_type": type(exc).__name__}
+        return outcomes
+
     async def close(self) -> None:
         if self._owns_session and self._session is not None:
             await self._session.close()
