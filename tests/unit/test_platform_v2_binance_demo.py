@@ -261,7 +261,7 @@ async def test_demo_stop_cancels_only_platform_entry_orders():
     adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
     async def reconcile(symbol=None):
         return {"openOrders": [
-            {"clientOrderId": "v2_abc", "symbol": "BTCUSDT"},
+            {"clientOrderId": "v2_" + "a" * 32, "symbol": "BTCUSDT"},
             {"clientOrderId": "manual_order", "symbol": "BTCUSDT"},
             {"clientOrderId": "v2c_close", "symbol": "BTCUSDT"},
         ]}
@@ -272,8 +272,8 @@ async def test_demo_stop_cancels_only_platform_entry_orders():
     adapter.reconcile_account = reconcile
     adapter._request = request
     result = await adapter.cancel_open_entries(symbol="BTCUSDT")
-    assert result == ["v2_abc"]
-    assert cancelled == ["v2_abc"]
+    assert result == ["v2_" + "a" * 32]
+    assert cancelled == ["v2_" + "a" * 32]
 
 
 
