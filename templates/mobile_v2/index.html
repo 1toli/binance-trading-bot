@@ -72,6 +72,8 @@ if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catc
 let bearer="";
 let lastNotifiedBySymbol={};
 let automationPrimed=false;
+let lastDemoTradable=false;
+let lastDemoPreflightAt=0;
 const $=id=>document.getElementById(id);
 async function api(path,options={}){
   const response=await fetch(path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+bearer,"Content-Type":"application/json"}});
@@ -103,10 +105,11 @@ async function refreshMarket(){
   $("marketUpdated").textContent="資料時間："+data.observed_at+" · 價格來源："+data.price_source+" · WebSocket："+String(!!(data.stream_health&&data.stream_health.connected));
 }
 function processAutomation(automation,authorized,tradable){
+  if(typeof tradable==="boolean"){lastDemoTradable=tradable;lastDemoPreflightAt=Date.now();}
   $("demoState").textContent=automation.running?"Demo 自動交易運行中":(authorized?"Demo 已授權，未運行":"Demo 未授權");
   $("demoAuthorize").disabled=!!authorized;
   $("demoRevoke").disabled=!authorized;
-  $("demoEvaluate").disabled=!authorized||!!automation.running||tradable!==true;
+  $("demoEvaluate").disabled=!authorized||!!automation.running||!lastDemoTradable||(Date.now()-lastDemoPreflightAt>30000);
   $("demoReconcile").disabled=!!authorized||!!automation.running;
   for(const [symbol,result] of Object.entries(automation.last_results||{})){
     const state=String(result.status||"");
