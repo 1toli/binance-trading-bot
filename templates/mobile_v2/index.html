@@ -81,7 +81,7 @@ async function api(path,options={}){
   if(!response.ok)throw new Error(data.detail||("HTTP "+response.status));
   return data;
 }
-async function notifyDemo(title,body){
+async async function notifyDemo(title,body){
   try{
     if("serviceWorker" in navigator && "Notification" in window && Notification.permission==="granted"){
       const registration=await navigator.serviceWorker.ready;
