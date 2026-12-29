@@ -55,6 +55,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <h3 style="margin:0">幣安 Futures Demo 測試交易</h3>
   <div class="status warning" id="demoState">Demo 尚未連線</div>
   <p class="muted">只連接幣安 Futures Demo 測試環境，不是實盤。伺服器必須先設定 V2_DEMO_ENABLED=true 及 Demo API 密鑰。密鑰只放在伺服器環境變數，不要貼到此頁。撤銷授權會停止新的 AI 交易循環，但不會自動平掉現有持倉；已掛出的止損/止盈保護單仍留在交易所。</p>
+  <button class="secondary" id="notifyEnable">啟用手機網頁通知</button>
+  <div class="muted" id="notifyState">通知尚未啟用（頁面需保持開啟）</div>
   <button class="secondary" id="demoRefresh">讀取 Demo 狀態</button>
   <button class="secondary" id="notifyEnable">啟用本頁交易通知</button>
   <button id="demoAuthorize" disabled>授權並啟動 Demo 自動交易</button>
@@ -94,6 +96,13 @@ async function refreshDemo(){
     return;
   }
   const automation=data.automation||{};
+  for(const [symbol,result] of Object.entries(automation.last_results||{})){
+    const state=String(result.status||"");
+    if(["submitted","closed","close_submitted","protection_failed_manual_intervention","submission_unknown_reconcile_required"].includes(state)){
+      const signature=state+":"+String(result.client_order_id||result.action||"");
+      if(lastNotified[symbol]!==signature){notifyDemo("AI Futures Demo · "+symbol,"交易狀態："+state);lastNotified[symbol]=signature;}
+    }
+  }
   $("demoState").textContent=automation.running?"Demo 自動交易運行中":(data.authorized?"Demo 已授權，未運行":"Demo 未授權");
   $("demoAuthorize").disabled=!!data.authorized;
   $("demoRevoke").disabled=!data.authorized;
@@ -129,7 +138,7 @@ $("notifyEnable").onclick=async()=>{
   const permission=await Notification.requestPermission();
   $("demoResult").textContent=permission==="granted"?"已啟用本頁交易通知；需保持控制台頁面開啟。":"通知權限未開啟。";
 };
-$("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};
+$("notifyEnable").onclick=async()=>{\n  if(!("Notification" in window)){$("notifyState").textContent="此瀏覽器不支援系統通知。";return;}\n  const permission=await Notification.requestPermission();\n  $("notifyState").textContent=permission==="granted"?"通知已啟用（頁面需保持開啟）":"通知權限未允許。iPhone 請先將網站加入主畫面。";\n};\n$("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};
 setInterval(()=>{if(bearer){refreshMarket().catch(()=>{});refreshDemo().catch(()=>{});}},15000);
 $("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
 $("demoAuthorize").onclick=async()=>{
