@@ -10,6 +10,7 @@ from .audit import SQLiteAuditLog
 from .binance_demo_execution import BinanceFuturesDemoExecution
 from .binance_demo_risk_context import BinanceDemoRiskContextProvider
 from .binance_market_data import BinanceUsdMFuturesMarketData
+from .market_stream_hub import MarketStreamHub
 from .contracts import RiskLimits
 from .orchestrator import TradingOrchestrator
 from .paper_execution import PaperExecutionAdapter
@@ -24,8 +25,10 @@ class PaperRuntime:
     market: BinanceUsdMFuturesMarketData
     audit: SQLiteAuditLog
     execution: PaperExecutionAdapter
+    market_stream: MarketStreamHub
 
     async def close(self) -> None:
+        await self.market_stream.stop()
         await self.market.close()
 
 
@@ -38,9 +41,11 @@ class DemoRuntime:
     execution: BinanceFuturesDemoExecution
     risk_context: BinanceDemoRiskContextProvider
     automation: AutonomousTradingLoop
+    market_stream: MarketStreamHub
 
     async def close(self) -> None:
         await self.automation.stop()
+        await self.market_stream.stop()
         await self.market.close()
         await self.execution.close()
 
@@ -55,6 +60,8 @@ async def create_paper_runtime(*, anthropic_api_key: str,
     """Create a paper-only pipeline. No Binance order credentials are accepted."""
     market = BinanceUsdMFuturesMarketData(testnet=False)
     execution = PaperExecutionAdapter(starting_balance=starting_balance, leverage=leverage)
+    market_stream = MarketStreamHub(symbols=("BTCUSDT",))
+    await market_stream.start()
     context = PaperRiskContextProvider(execution=execution, leverage=leverage, trading_enabled=True)
     audit = SQLiteAuditLog(audit_path)
     await audit.initialize()
@@ -69,7 +76,7 @@ async def create_paper_runtime(*, anthropic_api_key: str,
         intervals=intervals,
     )
     return PaperRuntime(orchestrator=orchestrator, market=market,
-                        audit=audit, execution=execution)
+                        audit=audit, execution=execution, market_stream=market_stream)
 
 
 async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
@@ -90,6 +97,8 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
     execution = BinanceFuturesDemoExecution(
         api_key=binance_api_key, api_secret=binance_api_secret,
     )
+    market_stream = MarketStreamHub(symbols=symbols)
+    await market_stream.start()
     context = BinanceDemoRiskContextProvider(
         execution=execution, leverage=leverage,
         trading_enabled=trading_enabled, user_authorized=user_authorized,
@@ -117,4 +126,4 @@ async def create_demo_runtime(*, anthropic_api_key: str, binance_api_key: str,
     )
     return DemoRuntime(orchestrator=orchestrator, market=market,
                        audit=audit, execution=execution, risk_context=context,
-                       automation=automation)
+                       automation=automation, market_stream=market_stream)
