@@ -191,10 +191,16 @@ def create_app() -> FastAPI:
         else:
             runtime.risk_context.user_authorized = False
             await runtime.automation.stop()
+            cancelled_entries = []
+            for symbol in runtime.automation.symbols:
+                cancelled_entries.extend(
+                    await runtime.execution.cancel_open_entries(symbol=symbol)
+                )
         await runtime.audit.record("demo_user_authorization_changed", {
             "authorized": payload.authorized,
         })
         return {"mode": "FUTURES_DEMO", "authorized": payload.authorized,
+                "cancelled_pending_entries": cancelled_entries if not payload.authorized else [],
                 "message": "Authorization enabled" if payload.authorized else "Authorization revoked"}
 
     @app.post("/api/v2/demo/evaluate", dependencies=[Depends(_authorized)])
