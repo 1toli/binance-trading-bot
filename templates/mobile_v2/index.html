@@ -63,7 +63,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <pre id="demoResult">Demo 預設關閉，且授權預設為關閉。</pre>
 </div>
 <script>
-let bearer="";\nlet lastNotifiedDemoResult="";
+let bearer="";
+let lastNotifiedDemoResult="";
 const $=id=>document.getElementById(id);
 async function api(path,options={}){
   const response=await fetch(path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+bearer,"Content-Type":"application/json"}});
