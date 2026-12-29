@@ -283,6 +283,12 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Explicit exchange review confirmation is required")
         if runtime.risk_context.user_authorized or runtime.automation.running:
             raise HTTPException(status_code=409, detail="Stop automation and revoke authorization before manual reconciliation")
+        maintenance = await runtime.execution.maintain_protection(
+            stop_loss_pct=runtime.orchestrator.stop_loss_pct,
+            take_profit_pct=runtime.orchestrator.take_profit_pct,
+        )
+        if maintenance.get(payload.symbol, {}).get("status") == "manual_reconciliation_required":
+            raise HTTPException(status_code=409, detail="Multiple protection pairs require manual exchange reconciliation")
         account = await runtime.execution.reconcile_account(symbol=payload.symbol)
         if not account.get("reconciled") or not account.get("canTrade"):
             raise HTTPException(status_code=409, detail="Exchange account reconciliation is not healthy")
@@ -292,11 +298,6 @@ def create_app() -> FastAPI:
                          if p.get("symbol") == payload.symbol
                          and Decimal(str(p.get("positionAmt", "0"))) != 0), None)
         if position is not None:
-            maintenance = await runtime.execution.maintain_protection(
-                stop_loss_pct=runtime.orchestrator.stop_loss_pct,
-                take_profit_pct=runtime.orchestrator.take_profit_pct,
-            )
-            account = await runtime.execution.reconcile_account(symbol=payload.symbol)
             protections = [
                 order for order in account.get("openAlgoOrders", [])
                 if str(order.get("clientAlgoId", "")).startswith("v2p_")
@@ -321,6 +322,7 @@ def create_app() -> FastAPI:
             "symbol": payload.symbol, "operator_confirmed": True,
         })
         return {"status": "reconciled", "symbol": payload.symbol,
+                "protection_maintenance": maintenance,
                 "message": "Unknown-order lock cleared after exchange review"}
     return app
 
