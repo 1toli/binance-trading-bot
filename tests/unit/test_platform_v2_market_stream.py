@@ -16,3 +16,11 @@ async def test_public_stream_builds_combined_stream_url_and_reports_health():
     health = stream.health()
     assert health["message_count"] == 1
     assert health["connected"] is False
+
+
+
+def test_live_market_stream_uses_new_binance_market_route():
+    stream = BinanceUsdMFuturesStream(
+        symbol="BTCUSDT", intervals=("5m",), testnet=False,
+    )
+    assert stream.url.startswith("wss://fstream.binance.com/market/stream?")
