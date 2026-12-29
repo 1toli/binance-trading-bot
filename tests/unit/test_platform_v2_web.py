@@ -35,10 +35,19 @@ class FakeMarket:
                         Decimal("98"), Decimal("100"), Decimal("10"), True)
         return MarketSnapshot(symbol, now, {"5m": (candle,)}, Decimal("100"), "test")
 
+class FakeMarketStream:
+    async def ensure_symbol(self, symbol):
+        return None
+    def get_mark_price(self, symbol):
+        return None
+    def health(self, symbol=None):
+        return {"connected": False}
+
 class FakeRuntime:
     execution = FakeExecution()
     orchestrator = FakeOrchestrator()
     market = FakeMarket()
+    market_stream = FakeMarketStream()
 
     async def close(self):
         pass
