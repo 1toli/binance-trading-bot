@@ -7,8 +7,10 @@ from src.platform_v2.contracts import Candle, MarketSnapshot
 
 
 class FakeExecution:
-    async def reconcile_account(self):
-        return {"available_balance": "1000", "realized_pnl": "0", "open_positions": {}}
+    async def reconcile_account(self, symbol=None):
+        return {"available_balance": "1000", "realized_pnl": "0", "open_positions": {},
+                "reconciled": True, "canTrade": True, "openOrders": [],
+                "openAlgoOrders": [], "positions": []}
 
     async def prepare_symbol(self, *, symbol, leverage):
         return {"symbol": symbol, "prepared": True}
