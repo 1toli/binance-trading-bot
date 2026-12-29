@@ -274,3 +274,21 @@ async def test_demo_stop_cancels_only_platform_entry_orders():
     result = await adapter.cancel_open_entries(symbol="BTCUSDT")
     assert result == ["v2_abc"]
     assert cancelled == ["v2_abc"]
+
+
+
+@pytest.mark.asyncio
+async def test_demo_protection_maintenance_fails_closed_on_malformed_v2_order_id():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    async def reconcile(symbol=None):
+        return {
+            "dualSidePosition": False,
+            "positions": [{"symbol": "BTCUSDT", "positionAmt": "0.01", "entryPrice": "100"}],
+            "openAlgoOrders": [{"symbol": "BTCUSDT", "clientAlgoId": "v2p_unknown"}],
+        }
+    async def protect(**kwargs):
+        raise AssertionError("Must not create a new pair around an unknown order")
+    adapter.reconcile_account = reconcile
+    adapter.protect_position = protect
+    result = await adapter.maintain_protection()
+    assert result["BTCUSDT"]["status"] == "manual_reconciliation_required"
