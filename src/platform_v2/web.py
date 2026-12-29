@@ -133,6 +133,17 @@ def create_app() -> FastAPI:
         page = Path(__file__).resolve().parents[2] / "templates" / "mobile_v2" / "index.html"
         return FileResponse(page)
 
+    @app.get("/sw.js")
+    async def service_worker() -> FileResponse:
+        path = Path(__file__).resolve().parents[2] / "templates" / "mobile_v2" / "sw.js"
+        return FileResponse(path, media_type="application/javascript",
+                            headers={"Service-Worker-Allowed": "/"})
+
+    @app.get("/manifest.webmanifest")
+    async def web_manifest() -> FileResponse:
+        path = Path(__file__).resolve().parents[2] / "templates" / "mobile_v2" / "manifest.webmanifest"
+        return FileResponse(path, media_type="application/manifest+json")
+
     @app.get("/api/v2/market/snapshot", dependencies=[Depends(_authorized)])
     async def market_snapshot(request: Request, symbol: str = "BTCUSDT") -> dict[str, Any]:
         normalized = symbol.strip().upper()
