@@ -377,6 +377,65 @@ class BinanceFuturesDemoExecution:
         return {"verified": True, "stop_loss": existing_stop, "take_profit": existing_take}
 
 
+
+    async def cancel_v2_open_orders(self, *, symbols: tuple[str, ...],
+                                   stop_loss_pct: Decimal = Decimal("0.01"),
+                                   take_profit_pct: Decimal = Decimal("0.02")) -> dict[str, Any]:
+        """Cancel only this platform's v2_ entry orders; never touch user, close or protection orders."""
+        cancelled: list[str] = []
+        resolved_filled: list[str] = []
+        for symbol in symbols:
+            open_orders = await self._request(
+                "GET", "/fapi/v1/openOrders", {"symbol": symbol.upper()}, signed=True,
+            )
+            for order in open_orders:
+                client_id = str(order.get("clientOrderId", ""))
+                if not client_id.startswith("v2_"):
+                    continue
+                try:
+                    result = await self._request("DELETE", "/fapi/v1/order", {
+                        "symbol": symbol.upper(), "origClientOrderId": client_id,
+                    }, signed=True)
+                    if result.get("status") == "CANCELED":
+                        cancelled.append(client_id)
+                    elif result.get("status") == "FILLED":
+                        resolved_filled.append(client_id)
+                    else:
+                        raise BinanceDemoExecutionError("Could not confirm V2 entry cancellation")
+                except Exception as cancel_error:
+                    current = await self._request("GET", "/fapi/v1/order", {
+                        "symbol": symbol.upper(), "origClientOrderId": client_id,
+                    }, signed=True)
+                    status = str(current.get("status", "")).upper()
+                    if status in {"CANCELED", "REJECTED", "EXPIRED"}:
+                        cancelled.append(client_id)
+                    elif status == "FILLED":
+                        resolved_filled.append(client_id)
+                    else:
+                        raise BinanceDemoExecutionError(
+                            "V2 entry order cancellation remains unresolved; manual reconciliation required"
+                        ) from cancel_error
+
+        protection = await self.maintain_protection(
+            stop_loss_pct=stop_loss_pct, take_profit_pct=take_profit_pct,
+        )
+        unresolved: list[str] = []
+        for symbol in symbols:
+            remaining = await self._request(
+                "GET", "/fapi/v1/openOrders", {"symbol": symbol.upper()}, signed=True,
+            )
+            unresolved.extend(
+                str(order.get("clientOrderId", "")) for order in remaining
+                if str(order.get("clientOrderId", "")).startswith("v2_")
+            )
+        if unresolved:
+            raise BinanceDemoExecutionError(
+                "V2 entry orders remain open after cancellation: " + ",".join(unresolved)
+            )
+        return {"cancelled_entry_ids": cancelled,
+                "filled_during_revoke": resolved_filled,
+                "protection_maintenance": protection, "verified": True}
+
     async def maintain_protection(self, *, stop_loss_pct: Decimal = Decimal("0.01"),
                                   take_profit_pct: Decimal = Decimal("0.02")) -> dict[str, Any]:
         """Repair missing protection pairs and cancel V2 protection orders for flat symbols."""
