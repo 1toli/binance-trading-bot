@@ -23,6 +23,19 @@ class DemoAuthorizationRequest(BaseModel):
     authorized: bool
 
 
+class ReconciliationAcknowledgementRequest(BaseModel):
+    symbol: str
+    exchange_checked: bool
+
+    @field_validator("symbol")
+    @classmethod
+    def validate_symbol(cls, value: str) -> str:
+        normalized = value.upper().strip()
+        if not re.fullmatch(r"[A-Z0-9]{2,16}USDT", normalized):
+            raise ValueError("Only USDT perpetual symbols are supported")
+        return normalized
+
+
 class EvaluateRequest(BaseModel):
     symbol: str
     proposed_notional: Decimal
@@ -235,6 +248,45 @@ def create_app() -> FastAPI:
             symbol=payload.symbol, proposed_notional=payload.proposed_notional,
         )
 
+
+    @app.post("/api/v2/demo/reconcile/acknowledge", dependencies=[Depends(_authorized)])
+    async def acknowledge_demo_reconciliation(
+        payload: ReconciliationAcknowledgementRequest, request: Request,
+    ) -> dict[str, Any]:
+        runtime: DemoRuntime | None = request.app.state.demo_runtime
+        if runtime is None:
+            raise HTTPException(status_code=409, detail="Futures Demo is disabled")
+        if not payload.exchange_checked:
+            raise HTTPException(status_code=400, detail="Explicit exchange review confirmation is required")
+        account = await runtime.execution.reconcile_account(symbol=payload.symbol)
+        if not account.get("reconciled") or not account.get("canTrade"):
+            raise HTTPException(status_code=409, detail="Exchange account reconciliation is not healthy")
+        if account.get("openOrders"):
+            raise HTTPException(status_code=409, detail="Open regular orders remain; resolve them before acknowledgement")
+        position = next((p for p in account.get("positions", [])
+                         if p.get("symbol") == payload.symbol
+                         and Decimal(str(p.get("positionAmt", "0"))) != 0), None)
+        if position is not None:
+            maintenance = await runtime.execution.maintain_protection(
+                stop_loss_pct=runtime.orchestrator.stop_loss_pct,
+                take_profit_pct=runtime.orchestrator.take_profit_pct,
+            )
+            account = await runtime.execution.reconcile_account(symbol=payload.symbol)
+            protections = [
+                order for order in account.get("openAlgoOrders", [])
+                if str(order.get("clientAlgoId", "")).startswith("v2p_")
+                and order.get("algoStatus") == "NEW"
+                and str(order.get("closePosition", "")).lower() == "true"
+            ]
+            has_stop = any(order.get("orderType") == "STOP_MARKET" for order in protections)
+            has_take = any(order.get("orderType") == "TAKE_PROFIT_MARKET" for order in protections)
+            if not (has_stop and has_take):
+                raise HTTPException(status_code=409, detail="Position protection is not fully verified")
+        await runtime.audit.record("submission_reconciled", {
+            "symbol": payload.symbol, "operator_confirmed": True,
+        })
+        return {"status": "reconciled", "symbol": payload.symbol,
+                "message": "Unknown-order lock cleared after exchange review"}
     return app
 
 
