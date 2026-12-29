@@ -241,7 +241,7 @@ async def test_orchestrator_blocks_symbol_with_persisted_unknown_submission():
     execution = FakeExecution()
     service = TradingOrchestrator(
         market=FakeMarket(), strategy=FakeStrategy(), ai=FakeAI(),
-        risk_context=FakeRiskContext(),
+        risk_context=FakeContext(),
         risk_gate=RiskGate(RiskLimits(Decimal("500"), Decimal("50"), Decimal("5"))),
         execution=execution, audit=BlockedAudit(), intervals=("5m",),
     )
