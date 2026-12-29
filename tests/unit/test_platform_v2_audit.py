@@ -17,3 +17,20 @@ async def test_audit_log_redacts_sensitive_fields(tmp_path):
     assert payload["nested"]["client_secret"] == "[REDACTED]"
     assert payload["nested"]["symbol"] == "BTCUSDT"
     assert "must-not-persist" not in row[0]
+
+
+
+@pytest.mark.asyncio
+async def test_unknown_submission_blocks_symbol_until_reconciled(tmp_path):
+    audit = SQLiteAuditLog(str(tmp_path / "audit-lock.sqlite3"))
+    await audit.initialize()
+    assert await audit.is_symbol_blocked("BTCUSDT") is False
+    await audit.record("submission_unknown", {
+        "symbol": "BTCUSDT", "client_order_id": "v2_example",
+    })
+    assert await audit.is_symbol_blocked("BTCUSDT") is True
+    assert await audit.is_symbol_blocked("ETHUSDT") is False
+    await audit.record("submission_reconciled", {
+        "symbol": "BTCUSDT", "operator_confirmed": True,
+    })
+    assert await audit.is_symbol_blocked("BTCUSDT") is False
