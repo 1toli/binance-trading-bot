@@ -61,6 +61,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <button class="secondary" id="notifyEnable">啟用本頁交易通知</button>
   <button id="demoAuthorize" disabled>授權並啟動 Demo 自動交易</button>
   <button class="secondary" id="demoRevoke" disabled>停止並撤銷 Demo 授權</button>
+  <button class="secondary" id="demoReconcile">確認交易所對帳並解除未知訂單鎖</button>
   <button id="demoEvaluate" disabled>執行一次 AI 分析並提交 Demo 訂單</button>
   <pre id="demoResult">Demo 預設關閉，且授權預設為關閉。</pre>
 </div>
@@ -161,6 +162,15 @@ $("demoAuthorize").onclick=async()=>{
 $("demoRevoke").onclick=async()=>{
   try{await api("/api/v2/demo/authorize",{method:"POST",body:JSON.stringify({authorized:false})});await refreshDemo();}
   catch(e){$("demoResult").textContent=e.message;}
+};
+$("demoReconcile").onclick=async()=>{
+  const symbol=$("symbol").value.trim().toUpperCase()||"BTCUSDT";
+  if(!window.confirm("請先在幣安 Demo 確認該交易對的訂單、持倉與止損止盈保護單。確認已人工檢查並要求伺服器再次核對？"))return;
+  try{
+    const data=await api("/api/v2/demo/reconcile/acknowledge",{method:"POST",body:JSON.stringify({symbol,exchange_checked:true})});
+    $("demoResult").textContent=JSON.stringify(data,null,2);
+    await refreshDemo();
+  }catch(e){$("demoResult").textContent="對帳未解除："+e.message;}
 };
 $("demoEvaluate").onclick=async()=>{
   $("demoEvaluate").disabled=true;$("demoResult").textContent="正在分析並檢查 Demo 風控…";
