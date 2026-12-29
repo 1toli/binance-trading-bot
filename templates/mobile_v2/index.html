@@ -74,6 +74,13 @@ async function api(path,options={}){
   if(!response.ok)throw new Error(data.detail||("HTTP "+response.status));
   return data;
 }
+function notifyDemo(title,body){
+  if("Notification" in window && Notification.permission==="granted"){
+    new Notification(title,{body});
+  }else{
+    $("notifyState").textContent="交易有更新；如需系統通知，請允許通知並將網站加入 iPhone 主畫面。";
+  }
+}
 async function refresh(){
   const data=await api("/api/v2/status");
   const a=data.account||{};
@@ -96,26 +103,22 @@ async function refreshDemo(){
     return;
   }
   const automation=data.automation||{};
-  for(const [symbol,result] of Object.entries(automation.last_results||{})){
-    const state=String(result.status||"");
-    if(["submitted","closed","close_submitted","protection_failed_manual_intervention","submission_unknown_reconcile_required"].includes(state)){
-      const signature=state+":"+String(result.client_order_id||result.action||"");
-      if(lastNotified[symbol]!==signature){notifyDemo("AI Futures Demo · "+symbol,"交易狀態："+state);lastNotified[symbol]=signature;}
-    }
-  }
   $("demoState").textContent=automation.running?"Demo 自動交易運行中":(data.authorized?"Demo 已授權，未運行":"Demo 未授權");
   $("demoAuthorize").disabled=!!data.authorized;
   $("demoRevoke").disabled=!data.authorized;
   $("demoEvaluate").disabled=!data.authorized||!data.tradable||!!automation.running;
   const a=data.account||{};
+  $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n每日已實現損益："+(a.dailyRealizedPnl||"0")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled)+"\n自動掃描："+String(automation.symbols||[])+" / "+String(automation.interval_seconds||0)+" 秒\n最近結果："+JSON.stringify(automation.last_results||{})+"\n保護單維護："+JSON.stringify(data.protection_maintenance||{})+"\n行情流："+JSON.stringify(data.market_stream||{});
   const latest=JSON.stringify(automation.last_results||{});
-  if(latest && latest!==lastNotifiedDemoResult){
-    if(lastNotifiedDemoResult && window.Notification && Notification.permission==="granted"){
-      new Notification("AI Futures Demo 交易更新",{body:latest.slice(0,180)});
+  if(lastNotifiedDemoResult && latest!==lastNotifiedDemoResult){
+    for(const [symbol,result] of Object.entries(automation.last_results||{})){
+      const state=String(result.status||"");
+      if(["submitted","closed","close_submitted","protection_failed_manual_intervention","submission_unknown_reconcile_required"].includes(state)){
+        notifyDemo("AI Futures Demo · "+symbol,"交易狀態："+state);
+      }
     }
-    lastNotifiedDemoResult=latest;
   }
-  $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n每日已實現損益："+(a.dailyRealizedPnl||"0")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled)+"\n自動掃描："+String(automation.symbols||[])+" / "+String(automation.interval_seconds||0)+" 秒\n最近結果："+JSON.stringify(automation.last_results||{});
+  lastNotifiedDemoResult=latest;
 }
 $("connect").onclick=async()=>{
   bearer=$("token").value.trim();
@@ -131,15 +134,11 @@ $("evaluate").onclick=async()=>{
   finally{$("evaluate").disabled=false;}
 };
 $("notifyEnable").onclick=async()=>{
-  if(!("Notification" in window)){
-    $("demoResult").textContent="此瀏覽器不支援頁面通知。";
-    return;
-  }
+  if(!("Notification" in window)){$("notifyState").textContent="此瀏覽器不支援系統通知。";return;}
   const permission=await Notification.requestPermission();
-  $("demoResult").textContent=permission==="granted"?"已啟用本頁交易通知；需保持控制台頁面開啟。":"通知權限未開啟。";
+  $("notifyState").textContent=permission==="granted"?"通知已啟用（需保持控制台頁面開啟；iPhone 建議加入主畫面）":"通知權限未開啟。";
 };
-$("notifyEnable").onclick=async()=>{\n  if(!("Notification" in window)){$("notifyState").textContent="此瀏覽器不支援系統通知。";return;}\n  const permission=await Notification.requestPermission();\n  $("notifyState").textContent=permission==="granted"?"通知已啟用（頁面需保持開啟）":"通知權限未允許。iPhone 請先將網站加入主畫面。";\n};\n$("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};
-setInterval(()=>{if(bearer){refreshMarket().catch(()=>{});refreshDemo().catch(()=>{});}},15000);
+$("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};
 $("demoRefresh").onclick=async()=>{try{await refreshDemo();}catch(e){$("demoResult").textContent=e.message;}};
 $("demoAuthorize").onclick=async()=>{
   if(!window.confirm("確認啟動 AI 在幣安 Futures Demo 測試帳戶自動分析與下單？這不是實盤，但會持續產生測試交易，直到停止或撤銷授權。"))return;
@@ -157,6 +156,8 @@ $("demoEvaluate").onclick=async()=>{
     $("demoResult").textContent=JSON.stringify(data,null,2);await refreshDemo();
   }catch(e){$("demoResult").textContent="Demo 執行未完成："+e.message;await refreshDemo().catch(()=>{});}
 };
+setInterval(()=>{if(bearer)refreshMarket().catch(()=>{});},10000);
+setInterval(()=>{if(bearer)refreshDemo().catch(()=>{});},15000);
 </script>
 </body>
 </html>
