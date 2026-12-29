@@ -401,6 +401,11 @@ class BinanceFuturesDemoExecution:
                 outcomes[symbol] = {"status": "orphan_protection_cancelled"}
         for symbol, position in positions.items():
             orders = by_symbol.get(symbol, [])
+            if any(not str(order.get("clientAlgoId", "")).endswith(("_sl", "_tp"))
+                   for order in orders):
+                outcomes[symbol] = {"status": "manual_reconciliation_required",
+                                    "reason": "Unrecognized V2 protection order identifier"}
+                continue
             prefixes = {
                 str(order.get("clientAlgoId", ""))[:-3]
                 for order in orders
