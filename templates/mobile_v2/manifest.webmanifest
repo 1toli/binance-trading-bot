@@ -1,0 +1,9 @@
+{
+  "name": "AI Futures Platform V2",
+  "short_name": "AI Futures",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "description": "Binance Futures Demo and paper trading dashboard."
+}
