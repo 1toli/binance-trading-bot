@@ -247,13 +247,13 @@ def test_demo_unknown_order_ack_requires_healthy_exchange_reconciliation(monkeyp
         denied = client.post("/api/v2/demo/reconcile/acknowledge", headers=headers,
                              json={"symbol": "BTCUSDT", "exchange_checked": False})
         assert denied.status_code == 400
-        DemoRuntime.automation.is_running = True
+        DemoRuntime.automation.running = True
         running_blocked = client.post(
             "/api/v2/demo/reconcile/acknowledge", headers=headers,
             json={"symbol": "BTCUSDT", "exchange_checked": True},
         )
         assert running_blocked.status_code == 409
-        DemoRuntime.automation.is_running = False
+        DemoRuntime.automation.running = False
         accepted = client.post("/api/v2/demo/reconcile/acknowledge", headers=headers,
                                json={"symbol": "BTCUSDT", "exchange_checked": True})
         assert accepted.status_code == 200
