@@ -74,5 +74,5 @@ class BinanceDemoRiskContextProvider:
             account_reconciled=True,
             available_balance=Decimal(account["availableBalance"]),
             protection_verified=protection_verified,
-            pending_orders=bool(account.get("openOrders")) or int(account.get("pendingOrderCount", 0)) > 0,
+            pending_orders=bool(account.get("openOrders")) or int(account.get("recentOrderCount", 0)) > 0,
         )
