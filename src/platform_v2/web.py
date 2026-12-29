@@ -309,6 +309,8 @@ def create_app() -> FastAPI:
                          if p.get("symbol") == payload.symbol
                          and Decimal(str(p.get("positionAmt", "0"))) != 0), None)
         if position is not None:
+            if maintenance.get(payload.symbol, {}).get("status") != "protected":
+                raise HTTPException(status_code=409, detail="Position protection maintenance is not verified")
             protections = [
                 order for order in account.get("openAlgoOrders", [])
                 if str(order.get("clientAlgoId", "")).startswith("v2p_")
