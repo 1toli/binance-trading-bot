@@ -342,6 +342,15 @@ class BinanceFuturesDemoExecution:
                 or (existing_take and existing_take.get("algoStatus") != "NEW")):
             raise BinanceDemoExecutionError("An existing protective order is not active; manual reconciliation is required")
         if existing_stop and existing_take:
+            try:
+                existing_stop_price = Decimal(str(existing_stop.get("triggerPrice")))
+                existing_take_price = Decimal(str(existing_take.get("triggerPrice")))
+            except Exception as exc:
+                raise BinanceDemoExecutionError("Existing protection trigger prices are invalid") from exc
+            if existing_stop_price != stop_price or existing_take_price != take_price:
+                raise BinanceDemoExecutionError(
+                    "Existing protection prices no longer match the exchange position entry price; manual review required"
+                )
             return {"verified": True, "stop_loss": existing_stop, "take_profit": existing_take}
 
         created: list[str] = []
