@@ -72,6 +72,13 @@ def test_mobile_api_requires_bearer_and_is_paper_only(monkeypatch, token):
         assert response.status_code == 200
         assert response.json()["mode"] == "PAPER"
         assert response.json()["demo_enabled"] is False
+        service_worker = client.get("/sw.js")
+        assert service_worker.status_code == 200
+        assert "notificationclick" in service_worker.text
+        assert service_worker.headers["service-worker-allowed"] == "/"
+        manifest = client.get("/manifest.webmanifest")
+        assert manifest.status_code == 200
+        assert manifest.json()["display"] == "standalone"
         market = client.get("/api/v2/market/snapshot?symbol=BTCUSDT", headers=headers)
         assert market.status_code == 200
         assert market.json()["mark_price"] == "100"
