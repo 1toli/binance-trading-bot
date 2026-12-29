@@ -205,6 +205,8 @@ def create_app() -> FastAPI:
         runtime: DemoRuntime | None = request.app.state.demo_runtime
         if runtime is None:
             raise HTTPException(status_code=409, detail="Futures Demo is disabled on the server")
+        cancelled_entries: list[str] = []
+        protection_maintenance: dict[str, Any] = {}
         if payload.authorized:
             try:
                 for symbol in runtime.automation.symbols:
@@ -223,16 +225,29 @@ def create_app() -> FastAPI:
         else:
             runtime.risk_context.user_authorized = False
             await runtime.automation.stop()
-            cancelled_entries = []
-            for symbol in runtime.automation.symbols:
-                cancelled_entries.extend(
-                    await runtime.execution.cancel_open_entries(symbol=symbol)
+            try:
+                for symbol in runtime.automation.symbols:
+                    cancelled_entries.extend(
+                        await runtime.execution.cancel_open_entries(symbol=symbol)
+                    )
+                protection_maintenance = await runtime.execution.maintain_protection(
+                    stop_loss_pct=runtime.orchestrator.stop_loss_pct,
+                    take_profit_pct=runtime.orchestrator.take_profit_pct,
                 )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Authorization is revoked and automation stopped, but pending entry cancellation/protection verification failed; inspect Demo account manually: "
+                           + type(exc).__name__,
+                ) from exc
         await runtime.audit.record("demo_user_authorization_changed", {
             "authorized": payload.authorized,
+            "cancelled_pending_entries": cancelled_entries,
+            "protection_maintenance": protection_maintenance,
         })
         return {"mode": "FUTURES_DEMO", "authorized": payload.authorized,
-                "cancelled_pending_entries": cancelled_entries if not payload.authorized else [],
+                "cancelled_pending_entries": cancelled_entries,
+                "protection_maintenance": protection_maintenance,
                 "message": "Authorization enabled" if payload.authorized else "Authorization revoked"}
 
     @app.post("/api/v2/demo/evaluate", dependencies=[Depends(_authorized)])
