@@ -190,6 +190,25 @@ class BinanceFuturesDemoExecution:
 
 
 
+    async def cancel_open_entries(self, *, symbol: str) -> list[str]:
+        """Cancel only this platform's pending entry orders; preserve protection and close orders."""
+        account = await self.reconcile_account(symbol=symbol)
+        cancelled: list[str] = []
+        for order in account.get("openOrders", []):
+            client_id = str(order.get("clientOrderId", ""))
+            if client_id.startswith("v2_"):
+                result = await self._request("DELETE", "/fapi/v1/order", {
+                    "symbol": symbol.upper(), "origClientOrderId": client_id,
+                }, signed=True)
+                if not isinstance(result, dict) or result.get("status") not in {
+                    "CANCELED", "CANCELLED", "EXPIRED", "FILLED"
+                }:
+                    raise BinanceDemoExecutionError(
+                        "Could not confirm cancellation of a pending V2 entry order"
+                    )
+                cancelled.append(client_id)
+        return cancelled
+
     async def prepare_symbol(self, *, symbol: str, leverage: Decimal) -> dict[str, Any]:
         """Set isolated margin and leverage only when the symbol has no exposure or orders."""
         if not leverage.is_finite() or leverage < 1 or leverage != leverage.to_integral_value():
