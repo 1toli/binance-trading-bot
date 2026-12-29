@@ -104,7 +104,7 @@ function processAutomation(automation,authorized,tradable){
   for(const [symbol,result] of Object.entries(automation.last_results||{})){
     const state=String(result.status||"");
     const signature=state+":"+String(result.client_order_id||result.action||"");
-    const important=["submitted","closed","close_submitted","protection_failed_manual_intervention","submission_unknown_reconcile_required"].includes(state);
+    const important=["submitted","closed","close_submitted","entry_pending_reconcile_required","close_pending_reconcile_required","protection_failed_manual_intervention","submission_unknown_reconcile_required"].includes(state);
     if(automationPrimed && important && lastNotifiedBySymbol[symbol]!==signature){
       notifyDemo("AI Futures Demo · "+symbol,"交易狀態："+state);
     }
