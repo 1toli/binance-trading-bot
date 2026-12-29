@@ -253,3 +253,24 @@ async def test_demo_prepare_symbol_never_changes_settings_with_existing_exposure
     adapter._request = request
     with pytest.raises(Exception, match="Existing exposure/orders"):
         await adapter.prepare_symbol(symbol="BTCUSDT", leverage=Decimal("3"))
+
+
+
+@pytest.mark.asyncio
+async def test_demo_stop_cancels_only_platform_entry_orders():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    async def reconcile(symbol=None):
+        return {"openOrders": [
+            {"clientOrderId": "v2_abc", "symbol": "BTCUSDT"},
+            {"clientOrderId": "manual_order", "symbol": "BTCUSDT"},
+            {"clientOrderId": "v2c_close", "symbol": "BTCUSDT"},
+        ]}
+    cancelled = []
+    async def request(method, path, params=None, signed=False):
+        cancelled.append(params["origClientOrderId"])
+        return {"status": "CANCELED"}
+    adapter.reconcile_account = reconcile
+    adapter._request = request
+    result = await adapter.cancel_open_entries(symbol="BTCUSDT")
+    assert result == ["v2_abc"]
+    assert cancelled == ["v2_abc"]
