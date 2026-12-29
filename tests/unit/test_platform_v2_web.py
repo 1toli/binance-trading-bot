@@ -187,3 +187,54 @@ def test_market_snapshot_returns_rest_candles_and_stream_health(monkeypatch):
         assert payload["price_source"] == "rest_fallback"
         assert payload["candles"]["5m"][0]["close"] == "100"
         assert payload["stream_health"]["connected"] is False
+
+
+
+def test_demo_unknown_order_ack_requires_healthy_exchange_reconciliation(monkeypatch):
+    class ReconcileExecution(FakeExecution):
+        async def reconcile_account(self, symbol=None):
+            return {"reconciled": True, "canTrade": True,
+                    "openOrders": [], "openAlgoOrders": [], "positions": []}
+
+    class RiskContext:
+        user_authorized = False
+        leverage = Decimal("1")
+
+    class FakeAutomation:
+        symbols = ("BTCUSDT",)
+        running = False
+        async def stop(self): return None
+        async def start(self): return None
+        def status(self): return {"running": False, "symbols": ["BTCUSDT"]}
+
+    class DemoRuntime:
+        execution = ReconcileExecution()
+        risk_context = RiskContext()
+        automation = FakeAutomation()
+        orchestrator = FakeOrchestrator()
+        audit = type("Audit", (), {"record": staticmethod(lambda *args, **kwargs: None)})()
+        async def close(self): return None
+
+    async def demo_factory(**kwargs):
+        return DemoRuntime()
+
+    async def paper_factory(**kwargs):
+        return FakeRuntime()
+
+    token = "r" * 24
+    monkeypatch.setattr(web, "create_paper_runtime", paper_factory)
+    monkeypatch.setattr(web, "create_demo_runtime", demo_factory)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setenv("V2_DASHBOARD_TOKEN", token)
+    monkeypatch.setenv("V2_DEMO_ENABLED", "true")
+    monkeypatch.setenv("BINANCE_FUTURES_DEMO_API_KEY", "demo-key")
+    monkeypatch.setenv("BINANCE_FUTURES_DEMO_API_SECRET", "demo-secret")
+    with TestClient(web.create_app()) as client:
+        headers = {"Authorization": "Bearer " + token}
+        denied = client.post("/api/v2/demo/reconcile/acknowledge", headers=headers,
+                             json={"symbol": "BTCUSDT", "exchange_checked": False})
+        assert denied.status_code == 400
+        accepted = client.post("/api/v2/demo/reconcile/acknowledge", headers=headers,
+                               json={"symbol": "BTCUSDT", "exchange_checked": True})
+        assert accepted.status_code == 200
+        assert accepted.json()["status"] == "reconciled"
