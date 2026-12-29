@@ -18,7 +18,7 @@ class BinanceUsdMFuturesStream:
         self.symbol = symbol.lower()
         self.intervals = intervals
         self.base_url = ("wss://demo-fstream.binance.com" if testnet
-                         else "wss://fstream.binance.com")
+                         else "wss://fstream.binance.com/market")
         streams = [f"{self.symbol}@kline_{interval}" for interval in intervals]
         streams.append(f"{self.symbol}@markPrice@1s")
         self.url = self.base_url + "/stream?streams=" + "/".join(streams)
