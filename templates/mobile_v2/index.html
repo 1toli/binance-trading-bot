@@ -66,7 +66,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
 </div>
 <script>
 let bearer="";
-let lastNotifiedDemoResult="";
+let lastNotifiedBySymbol={};
+let automationPrimed=false;
 const $=id=>document.getElementById(id);
 async function api(path,options={}){
   const response=await fetch(path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+bearer,"Content-Type":"application/json"}});
@@ -99,16 +100,16 @@ function processAutomation(automation,authorized){
   $("demoAuthorize").disabled=!!authorized;
   $("demoRevoke").disabled=!authorized;
   $("demoEvaluate").disabled=!authorized||!!automation.running;
-  const latest=JSON.stringify(automation.last_results||{});
-  if(lastNotifiedDemoResult && latest!==lastNotifiedDemoResult){
-    for(const [symbol,result] of Object.entries(automation.last_results||{})){
-      const state=String(result.status||"");
-      if(["submitted","closed","close_submitted","protection_failed_manual_intervention","submission_unknown_reconcile_required"].includes(state)){
-        notifyDemo("AI Futures Demo · "+symbol,"交易狀態："+state);
-      }
+  for(const [symbol,result] of Object.entries(automation.last_results||{})){
+    const state=String(result.status||"");
+    const signature=state+":"+String(result.client_order_id||result.action||"");
+    const important=["submitted","closed","close_submitted","protection_failed_manual_intervention","submission_unknown_reconcile_required"].includes(state);
+    if(automationPrimed && important && lastNotifiedBySymbol[symbol]!==signature){
+      notifyDemo("AI Futures Demo · "+symbol,"交易狀態："+state);
     }
+    lastNotifiedBySymbol[symbol]=signature;
   }
-  lastNotifiedDemoResult=latest;
+  automationPrimed=true;
 }
 async function refreshAutomation(){
   const data=await api("/api/v2/demo/automation/status");
