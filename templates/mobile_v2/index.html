@@ -56,13 +56,14 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <div class="status warning" id="demoState">Demo 尚未連線</div>
   <p class="muted">只連接幣安 Futures Demo 測試環境，不是實盤。伺服器必須先設定 V2_DEMO_ENABLED=true 及 Demo API 密鑰。密鑰只放在伺服器環境變數，不要貼到此頁。撤銷授權會停止新的 AI 交易循環，但不會自動平掉現有持倉；已掛出的止損/止盈保護單仍留在交易所。</p>
   <button class="secondary" id="demoRefresh">讀取 Demo 狀態</button>
+  <button class="secondary" id="notifyEnable">啟用本頁交易通知</button>
   <button id="demoAuthorize" disabled>授權並啟動 Demo 自動交易</button>
   <button class="secondary" id="demoRevoke" disabled>停止並撤銷 Demo 授權</button>
   <button id="demoEvaluate" disabled>執行一次 AI 分析並提交 Demo 訂單</button>
   <pre id="demoResult">Demo 預設關閉，且授權預設為關閉。</pre>
 </div>
 <script>
-let bearer="";
+let bearer="";\nlet lastNotifiedDemoResult="";
 const $=id=>document.getElementById(id);
 async function api(path,options={}){
   const response=await fetch(path,{...options,headers:{...(options.headers||{}),Authorization:"Bearer "+bearer,"Content-Type":"application/json"}});
@@ -97,6 +98,13 @@ async function refreshDemo(){
   $("demoRevoke").disabled=!data.authorized;
   $("demoEvaluate").disabled=!data.authorized||!data.tradable||!!automation.running;
   const a=data.account||{};
+  const latest=JSON.stringify(automation.last_results||{});
+  if(latest && latest!==lastNotifiedDemoResult){
+    if(lastNotifiedDemoResult && window.Notification && Notification.permission==="granted"){
+      new Notification("AI Futures Demo 交易更新",{body:latest.slice(0,180)});
+    }
+    lastNotifiedDemoResult=latest;
+  }
   $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled)+"\n自動掃描："+String(automation.symbols||[])+" / "+String(automation.interval_seconds||0)+" 秒\n最近結果："+JSON.stringify(automation.last_results||{});
 }
 $("connect").onclick=async()=>{
@@ -111,6 +119,14 @@ $("evaluate").onclick=async()=>{
     $("result").textContent=JSON.stringify(data,null,2);await refresh();
   }catch(e){$("result").textContent="執行未完成："+e.message;}
   finally{$("evaluate").disabled=false;}
+};
+$("notifyEnable").onclick=async()=>{
+  if(!("Notification" in window)){
+    $("demoResult").textContent="此瀏覽器不支援頁面通知。";
+    return;
+  }
+  const permission=await Notification.requestPermission();
+  $("demoResult").textContent=permission==="granted"?"已啟用本頁交易通知；需保持控制台頁面開啟。":"通知權限未開啟。";
 };
 $("marketRefresh").onclick=async()=>{try{await refreshMarket();}catch(e){$("marketUpdated").textContent=e.message;}};
 setInterval(()=>{if(bearer){refreshMarket().catch(()=>{});refreshDemo().catch(()=>{});}},15000);
