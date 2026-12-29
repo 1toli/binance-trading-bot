@@ -54,7 +54,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
 <div class="card">
   <h3 style="margin:0">幣安 Futures Demo 測試交易</h3>
   <div class="status warning" id="demoState">Demo 尚未連線</div>
-  <p class="muted">只連接幣安 Futures Demo 測試環境，不是實盤。伺服器必須先設定 V2_DEMO_ENABLED=true 及 Demo API 密鑰。密鑰只放在伺服器環境變數，不要貼到此頁。</p>
+  <p class="muted">只連接幣安 Futures Demo 測試環境，不是實盤。伺服器必須先設定 V2_DEMO_ENABLED=true 及 Demo API 密鑰。密鑰只放在伺服器環境變數，不要貼到此頁。撤銷授權會停止新的 AI 交易循環，但不會自動平掉現有持倉；已掛出的止損/止盈保護單仍留在交易所。</p>
   <button class="secondary" id="demoRefresh">讀取 Demo 狀態</button>
   <button id="demoAuthorize" disabled>授權並啟動 Demo 自動交易</button>
   <button class="secondary" id="demoRevoke" disabled>停止並撤銷 Demo 授權</button>
