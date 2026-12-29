@@ -235,6 +235,14 @@ def create_app() -> FastAPI:
                     take_profit_pct=runtime.orchestrator.take_profit_pct,
                 )
             except Exception as exc:
+                try:
+                    protection_maintenance = await runtime.execution.maintain_protection(
+                        stop_loss_pct=runtime.orchestrator.stop_loss_pct,
+                        take_profit_pct=runtime.orchestrator.take_profit_pct,
+                    )
+                except Exception as maintenance_error:
+                    protection_maintenance = {"status": "maintenance_failed",
+                                               "error_type": type(maintenance_error).__name__}
                 raise HTTPException(
                     status_code=409,
                     detail="Authorization is revoked and automation stopped, but pending entry cancellation/protection verification failed; inspect Demo account manually: "
