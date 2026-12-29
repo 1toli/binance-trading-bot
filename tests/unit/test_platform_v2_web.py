@@ -207,12 +207,16 @@ def test_demo_unknown_order_ack_requires_healthy_exchange_reconciliation(monkeyp
         async def start(self): return None
         def status(self): return {"running": False, "symbols": ["BTCUSDT"]}
 
+    class FakeAudit:
+        async def record(self, *args, **kwargs):
+            return None
+
     class DemoRuntime:
         execution = ReconcileExecution()
         risk_context = RiskContext()
         automation = FakeAutomation()
         orchestrator = FakeOrchestrator()
-        audit = type("Audit", (), {"record": staticmethod(lambda *args, **kwargs: None)})()
+        audit = FakeAudit()
         async def close(self): return None
 
     async def demo_factory(**kwargs):
