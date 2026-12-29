@@ -16,6 +16,9 @@ class FakeExecution:
     async def maintain_protection(self, **kwargs):
         return {}
 
+    async def cancel_open_entries(self, *, symbol):
+        return ["v2_test"]
+
 
 class FakeOrchestrator:
     stop_loss_pct = Decimal("0.01")
@@ -143,7 +146,9 @@ def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypa
         duplicate = client.post("/api/v2/demo/evaluate", headers=headers,
                                 json={"symbol": "BTCUSDT", "proposed_notional": "20"})
         assert duplicate.status_code == 409
-        assert client.post("/api/v2/demo/authorize", headers=headers,
-                           json={"authorized": False}).json()["authorized"] is False
+        revoked = client.post("/api/v2/demo/authorize", headers=headers,
+                              json={"authorized": False}).json()
+        assert revoked["authorized"] is False
+        assert revoked["cancelled_pending_entries"] == ["v2_test"]
         stopped_status = client.get("/api/v2/demo/status", headers=headers).json()
         assert stopped_status["automation"]["running"] is False
