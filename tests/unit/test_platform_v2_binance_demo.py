@@ -292,3 +292,29 @@ async def test_demo_protection_maintenance_fails_closed_on_malformed_v2_order_id
     adapter.protect_position = protect
     result = await adapter.maintain_protection()
     assert result["BTCUSDT"]["status"] == "manual_reconciliation_required"
+
+
+
+@pytest.mark.asyncio
+async def test_demo_protection_does_not_accept_stale_trigger_prices():
+    adapter = BinanceFuturesDemoExecution(api_key="test-key", api_secret="test-secret")
+    async def reconcile(symbol=None):
+        return {"dualSidePosition": False, "positions": [{
+            "symbol": "BTCUSDT", "positionAmt": "0.01", "entryPrice": "100",
+        }]}
+    async def filters(symbol):
+        return {"step_size": Decimal("0.001"), "min_qty": Decimal("0.001"),
+                "min_notional": Decimal("5"), "tick_size": Decimal("0.1")}
+    async def open_orders(symbol):
+        return [
+            {"clientAlgoId": "v2p_existing_sl", "algoStatus": "NEW", "triggerPrice": "98.0"},
+            {"clientAlgoId": "v2p_existing_tp", "algoStatus": "NEW", "triggerPrice": "102.0"},
+        ]
+    adapter.reconcile_account = reconcile
+    adapter._symbol_filters = filters
+    adapter.open_algo_orders = open_orders
+    with pytest.raises(Exception, match="no longer match"):
+        await adapter.protect_position(
+            symbol="BTCUSDT", stop_loss_pct=Decimal("0.01"),
+            take_profit_pct=Decimal("0.02"), client_order_id_prefix="v2p_existing",
+        )
