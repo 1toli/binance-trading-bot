@@ -179,6 +179,14 @@ def create_app() -> FastAPI:
                 "protection_maintenance": maintenance,
                 "market_stream": runtime.market_stream.health(), "account": account}
 
+    @app.get("/api/v2/demo/automation/status", dependencies=[Depends(_authorized)])
+    async def demo_automation_status(request: Request) -> dict[str, Any]:
+        runtime: DemoRuntime | None = request.app.state.demo_runtime
+        if runtime is None:
+            return {"enabled": False, "authorized": False, "automation": {"running": False}}
+        return {"enabled": True, "authorized": runtime.risk_context.user_authorized,
+                "automation": runtime.automation.status()}
+
     @app.post("/api/v2/demo/authorize", dependencies=[Depends(_authorized)])
     async def demo_authorize(payload: DemoAuthorizationRequest, request: Request) -> dict[str, Any]:
         runtime: DemoRuntime | None = request.app.state.demo_runtime
