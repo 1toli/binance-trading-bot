@@ -164,3 +164,26 @@ def test_demo_requires_server_enable_and_explicit_session_authorization(monkeypa
         assert revoked["cancelled_pending_entries"] == ["v2_test"]
         stopped_status = client.get("/api/v2/demo/status", headers=headers).json()
         assert stopped_status["automation"]["running"] is False
+
+
+
+def test_market_snapshot_returns_rest_candles_and_stream_health(monkeypatch):
+    async def runtime_factory(**kwargs):
+        return FakeRuntime()
+
+    token = "m" * 24
+    monkeypatch.setattr(web, "create_paper_runtime", runtime_factory)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key")
+    monkeypatch.setenv("V2_DASHBOARD_TOKEN", token)
+    monkeypatch.delenv("V2_DEMO_ENABLED", raising=False)
+    with TestClient(web.create_app()) as client:
+        response = client.get(
+            "/api/v2/market/snapshot?symbol=BTCUSDT",
+            headers={"Authorization": "Bearer " + token},
+        )
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["symbol"] == "BTCUSDT"
+        assert payload["price_source"] == "rest_fallback"
+        assert payload["candles"]["5m"][0]["close"] == "100"
+        assert payload["stream_health"]["connected"] is False
