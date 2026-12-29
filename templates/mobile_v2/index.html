@@ -81,7 +81,7 @@ async function refreshMarket(){
   const symbol=$("symbol").value.trim().toUpperCase()||"BTCUSDT";
   const data=await api("/api/v2/market/snapshot?symbol="+encodeURIComponent(symbol));
   $("marketPrice").textContent=symbol+"  "+data.mark_price+" USDT";
-  $("marketUpdated").textContent="資料時間："+data.observed_at+" · "+data.source;
+  $("marketUpdated").textContent="資料時間："+data.observed_at+" · 價格來源："+data.price_source+" · WebSocket："+String(!!(data.stream_health&&data.stream_health.connected));
 }
 async function refreshDemo(){
   const data=await api("/api/v2/demo/status");
