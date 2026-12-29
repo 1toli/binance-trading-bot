@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import hmac
+import re
 import time
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
@@ -390,7 +391,7 @@ class BinanceFuturesDemoExecution:
             )
             for order in open_orders:
                 client_id = str(order.get("clientOrderId", ""))
-                if not client_id.startswith("v2_"):
+                if not re.fullmatch(r"v2_[0-9a-f]{32}", client_id):
                     continue
                 try:
                     result = await self._request("DELETE", "/fapi/v1/order", {
@@ -426,7 +427,7 @@ class BinanceFuturesDemoExecution:
             )
             unresolved.extend(
                 str(order.get("clientOrderId", "")) for order in remaining
-                if str(order.get("clientOrderId", "")).startswith("v2_")
+                if re.fullmatch(r"v2_[0-9a-f]{32}", str(order.get("clientOrderId", "")))
             )
         if unresolved:
             raise BinanceDemoExecutionError(
