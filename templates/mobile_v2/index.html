@@ -99,7 +99,7 @@ function processAutomation(automation,authorized,tradable){
   $("demoState").textContent=automation.running?"Demo 自動交易運行中":(authorized?"Demo 已授權，未運行":"Demo 未授權");
   $("demoAuthorize").disabled=!!authorized;
   $("demoRevoke").disabled=!authorized;
-  $("demoEvaluate").disabled=!authorized||!!automation.running||tradable===false;
+  $("demoEvaluate").disabled=!authorized||!!automation.running||tradable!==true;
   $("demoReconcile").disabled=!!authorized||!!automation.running;
   for(const [symbol,result] of Object.entries(automation.last_results||{})){
     const state=String(result.status||"");
