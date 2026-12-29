@@ -126,10 +126,15 @@ def create_app() -> FastAPI:
         if not re.fullmatch(r"[A-Z0-9]{2,16}USDT", normalized):
             raise HTTPException(status_code=422, detail="Only USDT perpetual symbols are supported")
         runtime: PaperRuntime = request.app.state.runtime
+        await runtime.market_stream.ensure_symbol(normalized)
         snapshot = await runtime.market.snapshot(normalized, ("5m", "15m", "1h"))
         snapshot.validate()
-        return {"symbol": normalized, "mark_price": str(snapshot.mark_price),
-                "observed_at": snapshot.observed_at.isoformat(),
+        streamed_price = runtime.market_stream.get_mark_price(normalized)
+        return {"symbol": normalized,
+                "mark_price": streamed_price["mark_price"] if streamed_price else str(snapshot.mark_price),
+                "observed_at": streamed_price["event_time"] if streamed_price else snapshot.observed_at.isoformat(),
+                "price_source": "websocket" if streamed_price else "rest_fallback",
+                "stream_health": runtime.market_stream.health(normalized),
                 "source": snapshot.source,
                 "candles": {interval: [
                     {"close_time": candle.close_time.isoformat(),
@@ -142,6 +147,7 @@ def create_app() -> FastAPI:
         runtime: PaperRuntime = request.app.state.runtime
         account = await runtime.execution.reconcile_account()
         return {"mode": "PAPER", "live_trading": False, "account": account,
+                "market_stream": runtime.market_stream.health(),
                 "demo_enabled": request.app.state.demo_enabled}
 
     @app.post("/api/v2/evaluate", dependencies=[Depends(_authorized)])
@@ -166,7 +172,8 @@ def create_app() -> FastAPI:
                 "authorized": runtime.risk_context.user_authorized,
                 "tradable": bool(account.get("canTrade")) and account.get("reconciled") is True,
                 "automation": runtime.automation.status(),
-                "protection_maintenance": maintenance, "account": account}
+                "protection_maintenance": maintenance,
+                "market_stream": runtime.market_stream.health(), "account": account}
 
     @app.post("/api/v2/demo/authorize", dependencies=[Depends(_authorized)])
     async def demo_authorize(payload: DemoAuthorizationRequest, request: Request) -> dict[str, Any]:
