@@ -41,6 +41,27 @@ class SQLiteAuditLog:
             await db.commit()
         self._initialized = True
 
+
+    async def is_symbol_blocked(self, symbol: str) -> bool:
+        """Return whether an unknown order submission still requires manual reconciliation."""
+        if not self._initialized:
+            await self.initialize()
+        async with aiosqlite.connect(self.path) as db:
+            cursor = await db.execute(
+                "SELECT event_type, payload_json FROM audit_events "
+                "WHERE event_type IN ('submission_unknown', 'submission_reconciled') ORDER BY id",
+            )
+            rows = await cursor.fetchall()
+        blocked = False
+        for event_type, payload_json in rows:
+            try:
+                payload = json.loads(payload_json)
+            except (TypeError, ValueError):
+                continue
+            if str(payload.get("symbol", "")).upper() == symbol.upper():
+                blocked = event_type == "submission_unknown"
+        return blocked
+
     async def record(self, event_type: str, payload: Mapping[str, Any]) -> None:
         if not self._initialized:
             await self.initialize()
