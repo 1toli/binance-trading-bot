@@ -127,15 +127,19 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=422, detail="Only USDT perpetual symbols are supported")
         runtime: PaperRuntime = request.app.state.runtime
         await runtime.market_stream.ensure_symbol(normalized)
+        streamed_price = runtime.market_stream.get_mark_price(normalized)
+        if streamed_price:
+            return {"symbol": normalized, "mark_price": streamed_price["mark_price"],
+                    "observed_at": streamed_price["event_time"],
+                    "price_source": "websocket",
+                    "stream_health": runtime.market_stream.health(normalized),
+                    "candles": runtime.market_stream.candles.get(normalized, {})}
         snapshot = await runtime.market.snapshot(normalized, ("5m", "15m", "1h"))
         snapshot.validate()
-        streamed_price = runtime.market_stream.get_mark_price(normalized)
-        return {"symbol": normalized,
-                "mark_price": streamed_price["mark_price"] if streamed_price else str(snapshot.mark_price),
-                "observed_at": streamed_price["event_time"] if streamed_price else snapshot.observed_at.isoformat(),
-                "price_source": "websocket" if streamed_price else "rest_fallback",
+        return {"symbol": normalized, "mark_price": str(snapshot.mark_price),
+                "observed_at": snapshot.observed_at.isoformat(),
+                "price_source": "rest_fallback",
                 "stream_health": runtime.market_stream.health(normalized),
-                "source": snapshot.source,
                 "candles": {interval: [
                     {"close_time": candle.close_time.isoformat(),
                      "close": str(candle.close), "closed": candle.closed}
