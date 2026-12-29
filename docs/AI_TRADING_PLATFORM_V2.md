@@ -41,6 +41,7 @@
 - src/platform_v2/orchestrator.py：分析、风控、幂等提交和异常审计编排
 - src/platform_v2/runtime.py：隔离的 paper / Futures Demo 依赖组装
 - src/platform_v2/autonomous.py：明确授权后运行的顺序式 Demo 自主分析循环
+- src/platform_v2/market_stream_hub.py：公共主网 mark price/kline WebSocket 缓存，断线自动重连，REST 价格回退
 - src/platform_v2/web.py + templates/mobile_v2/index.html：Bearer 密码保护的手机后台，Demo 独立授权/撤销和分析执行入口
 - 后续 API/UI：src/api/v2/、templates/mobile_v2/
 
@@ -54,7 +55,7 @@ F. 账户对账、保护单和手机后台。
 G. 主网适配器仅在前述测试全部通过后接入；部署仍由用户显式授权。
 
 ## 当前状态
-已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前已增加独立 Futures Demo runtime、Demo 状态/分析执行 API，以及手机端授权与撤销按钮。Demo 默认关闭；只有服务器设置 V2_DEMO_ENABLED=true 并配置 BINANCE_FUTURES_DEMO_API_KEY / BINANCE_FUTURES_DEMO_API_SECRET 后才会初始化；用户仍须在手机后台明确点击“授权并启动 Demo 自动交易”，默认 user_authorized=false。授权后，顺序式循环按 V2_DEMO_SYMBOLS（默认 BTCUSDT）、V2_DEMO_ORDER_NOTIONAL（默认 25 USDT）和 V2_DEMO_SCAN_INTERVAL_SECONDS（默认 60 秒）周期执行 AI 评估；点击授权时会先逐个检查并在无持仓/挂单时将交易对切换为逐仓、设置目标杠杆并复核；若账户为双向持仓/多资产模式或存在不允许修改的持仓/挂单，会拒绝启动。撤销授权会先关闭授权，再停止循环。为防止周期性重复加仓，已有持仓时禁止 scale-in，只有 AI CLOSE 路径可以自动 reduce-only 平仓；未完成的交易所订单会阻止新开仓，避免网络异常后重复提交。V2_DEMO_LEVERAGE 必须与交易所该交易对实际杠杆一致，且当前风险上下文仅支持单向持仓、逐仓和单资产保证金。当前已实现成交后安装并核验 close-all 止损/止盈 Algo 订单；若任一保护腿失败会返回人工介入状态，并在已有仓位缺少两类保护单时拒绝新开仓。仍未完成：Demo 端到端真实订单验证、持久化订单生命周期/部分成交和断线未知订单恢复、WebSocket 行情流接入与重连补数、长期运行与异常恢复验收、后台部署验收及主网执行。当前虽已具备 Demo 自主循环、AI CLOSE 和成交后保护单的代码路径，但尚未在真实 Demo 账户完成端到端验证，也未完成长期运行与恢复验收，因此不能用于实盘。
+已完成领域契约、AI 决策校验、确定性风险门、多周期 EMA 策略、Binance USD-M 公共行情 REST 适配器、Anthropic 分析适配器、纸面执行适配器、纸面风险上下文、SQLite 脱敏审计、统一编排服务及基础单元测试。当前已增加独立 Futures Demo runtime、Demo 状态/分析执行 API，以及手机端授权与撤销按钮。Demo 默认关闭；只有服务器设置 V2_DEMO_ENABLED=true 并配置 BINANCE_FUTURES_DEMO_API_KEY / BINANCE_FUTURES_DEMO_API_SECRET 后才会初始化；用户仍须在手机后台明确点击“授权并启动 Demo 自动交易”，默认 user_authorized=false。授权后，顺序式循环按 V2_DEMO_SYMBOLS（默认 BTCUSDT）、V2_DEMO_ORDER_NOTIONAL（默认 25 USDT）和 V2_DEMO_SCAN_INTERVAL_SECONDS（默认 60 秒）周期执行 AI 评估；点击授权时会先逐个检查并在无持仓/挂单时将交易对切换为逐仓、设置目标杠杆并复核；若账户为双向持仓/多资产模式或存在不允许修改的持仓/挂单，会拒绝启动。撤销授权会先关闭授权，再停止循环。为防止周期性重复加仓，已有持仓时禁止 scale-in，只有 AI CLOSE 路径可以自动 reduce-only 平仓；未完成的交易所订单会阻止新开仓，避免网络异常后重复提交。V2_DEMO_LEVERAGE 必须与交易所该交易对实际杠杆一致，且当前风险上下文仅支持单向持仓、逐仓和单资产保证金。当前已实现成交后安装并核验 close-all 止损/止盈 Algo 订单；若任一保护腿失败会返回人工介入状态，并在已有仓位缺少两类保护单时拒绝新开仓。仍未完成：Demo 端到端真实订单验证、持久化订单生命周期/部分成交和断线未知订单恢复、WebSocket K 线历史补数与序列一致性校验、长期运行与异常恢复验收、后台部署验收及主网执行。当前虽已具备 Demo 自主循环、AI CLOSE 和成交后保护单的代码路径，但尚未在真实 Demo 账户完成端到端验证，也未完成长期运行与恢复验收，因此不能用于实盘。
 
 
 ## Paper 模式启动
@@ -76,7 +77,7 @@ uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
 - `V2_DEMO_LEVERAGE=1`（必须与 Demo 账户该交易对实际杠杆一致）
 - 同时仍需 `ANTHROPIC_API_KEY`、`V2_DASHBOARD_TOKEN` 和风险参数
 
-密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo 签名交易执行 URL 固定为 `https://demo-fapi.binance.com`，不能通过配置切换到主网；行情分析只读取公开主网行情 `https://fapi.binance.com`，不需要交易密钥。
+密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo 签名交易执行 URL 固定为 `https://demo-fapi.binance.com`，不能通过配置切换到主网；行情分析读取公开主网行情 `https://fapi.binance.com`，不需要交易密钥；公开行情 WebSocket 使用 `wss://fstream.binance.com`，mark price 有 5 秒新鲜度检查，过期时回退 REST。
 
 启动后，在手机控制台先读取 Demo 状态，再点击“授权 AI 在 Demo 自动下单”。授权状态默认关闭，撤销授权会阻止新的 AI 评估/开仓请求，但不会自动平掉已有仓位；已有仓位仍需单独管理。Demo 目前仍处于集成开发阶段，未经订单生命周期、保护单和恢复测试，不得当作可持续运行的自动交易服务。
 
