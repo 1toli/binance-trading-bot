@@ -43,6 +43,7 @@
 - src/platform_v2/autonomous.py：明确授权后运行的顺序式 Demo 自主分析循环
 - src/platform_v2/market_stream_hub.py：公共主网 mark price/kline WebSocket 缓存，断线自动重连，REST 价格回退
 - src/platform_v2/web.py + templates/mobile_v2/index.html：Bearer 密码保护的手机后台，Demo 独立授权/撤销和分析执行入口
+- templates/mobile_v2/manifest.webmanifest + sw.js：可安装 PWA manifest 与通知 service worker（目前前台/已打开控制台提醒，不含离线 Web Push）
 - 后续 API/UI：src/api/v2/、templates/mobile_v2/
 
 ## 交付阶段
