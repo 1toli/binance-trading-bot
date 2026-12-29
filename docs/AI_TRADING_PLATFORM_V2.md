@@ -78,7 +78,7 @@ uvicorn src.platform_v2.web:app --host 0.0.0.0 --port 8000
 - `V2_DEMO_LEVERAGE=1`（必须与 Demo 账户该交易对实际杠杆一致）
 - 同时仍需 `ANTHROPIC_API_KEY`、`V2_DASHBOARD_TOKEN` 和风险参数
 
-密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo 签名交易执行 URL 固定为 `https://demo-fapi.binance.com`，不能通过配置切换到主网；行情分析读取公开主网行情 `https://fapi.binance.com`，不需要交易密钥；公开行情 WebSocket 使用 `wss://fstream.binance.com`，mark price 有 5 秒新鲜度检查，过期时回退 REST。
+密钥只能存放在 Codespaces/部署环境的 Secrets 或环境变量中，不能写入代码、提交到 GitHub 或输入手机网页。Demo 签名交易执行 URL 固定为 `https://demo-fapi.binance.com`，不能通过配置切换到主网；行情分析读取公开主网行情 `https://fapi.binance.com`，不需要交易密钥；公开行情 WebSocket 使用新版 `wss://fstream.binance.com/market/stream` 路由，mark price 有 5 秒新鲜度检查，过期时回退 REST。
 
 启动后，在手机控制台先读取 Demo 状态，再点击“授权 AI 在 Demo 自动下单”。授权状态默认关闭，撤销授权会阻止新的 AI 评估/开仓请求，但不会自动平掉已有仓位；已有仓位仍需单独管理。Demo 目前仍处于集成开发阶段，未经订单生命周期、保护单和恢复测试，不得当作可持续运行的自动交易服务。
 
