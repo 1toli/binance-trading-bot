@@ -58,7 +58,7 @@ class BinanceDemoRiskContextProvider:
                 for order in active_protection
                 if order.get("orderType") == "TAKE_PROFIT_MARKET"
                 and str(order.get("clientAlgoId", "")).endswith("_tp")
-                and order.get("closePosition") is True
+                and str(order.get("closePosition", "")).lower() == "true"
             }
             protection_verified = bool(stop_prefixes.intersection(take_prefixes))
         return RiskContext(
