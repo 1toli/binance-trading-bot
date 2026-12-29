@@ -106,7 +106,7 @@ async function refreshDemo(){
     }
     lastNotifiedDemoResult=latest;
   }
-  $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled)+"\n自動掃描："+String(automation.symbols||[])+" / "+String(automation.interval_seconds||0)+" 秒\n最近結果："+JSON.stringify(automation.last_results||{});
+  $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n每日已實現損益："+(a.dailyRealizedPnl||"0")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled)+"\n自動掃描："+String(automation.symbols||[])+" / "+String(automation.interval_seconds||0)+" 秒\n最近結果："+JSON.stringify(automation.last_results||{});
 }
 $("connect").onclick=async()=>{
   bearer=$("token").value.trim();
