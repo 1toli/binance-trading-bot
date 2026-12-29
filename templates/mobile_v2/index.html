@@ -58,7 +58,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#cbd5e1}
   <button class="secondary" id="notifyEnable">啟用手機網頁通知</button>
   <div class="muted" id="notifyState">通知尚未啟用（頁面需保持開啟）</div>
   <button class="secondary" id="demoRefresh">讀取 Demo 狀態</button>
-  <button class="secondary" id="notifyEnable">啟用本頁交易通知</button>
   <button id="demoAuthorize" disabled>授權並啟動 Demo 自動交易</button>
   <button class="secondary" id="demoRevoke" disabled>停止並撤銷 Demo 授權</button>
   <button class="secondary" id="demoReconcile">確認交易所對帳並解除未知訂單鎖</button>
@@ -101,6 +100,7 @@ function processAutomation(automation,authorized){
   $("demoAuthorize").disabled=!!authorized;
   $("demoRevoke").disabled=!authorized;
   $("demoEvaluate").disabled=!authorized||!!automation.running;
+  $("demoReconcile").disabled=!!authorized||!!automation.running;
   for(const [symbol,result] of Object.entries(automation.last_results||{})){
     const state=String(result.status||"");
     const signature=state+":"+String(result.client_order_id||result.action||"");
@@ -116,7 +116,7 @@ async function refreshAutomation(){
   const data=await api("/api/v2/demo/automation/status");
   if(!data.enabled){
     $("demoState").textContent="伺服器端 Demo 未啟用";
-    $("demoAuthorize").disabled=true;$("demoRevoke").disabled=true;$("demoEvaluate").disabled=true;
+    $("demoAuthorize").disabled=true;$("demoRevoke").disabled=true;$("demoEvaluate").disabled=true;$("demoReconcile").disabled=true;
     return;
   }
   processAutomation(data.automation||{},data.authorized);
