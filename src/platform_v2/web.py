@@ -278,9 +278,19 @@ def create_app() -> FastAPI:
                 and order.get("algoStatus") == "NEW"
                 and str(order.get("closePosition", "")).lower() == "true"
             ]
-            has_stop = any(order.get("orderType") == "STOP_MARKET" for order in protections)
-            has_take = any(order.get("orderType") == "TAKE_PROFIT_MARKET" for order in protections)
-            if not (has_stop and has_take):
+            stop_prefixes = {
+                str(order.get("clientAlgoId", ""))[:-3]
+                for order in protections
+                if order.get("orderType") == "STOP_MARKET"
+                and str(order.get("clientAlgoId", "")).endswith("_sl")
+            }
+            take_prefixes = {
+                str(order.get("clientAlgoId", ""))[:-3]
+                for order in protections
+                if order.get("orderType") == "TAKE_PROFIT_MARKET"
+                and str(order.get("clientAlgoId", "")).endswith("_tp")
+            }
+            if not stop_prefixes.intersection(take_prefixes):
                 raise HTTPException(status_code=409, detail="Position protection is not fully verified")
         await runtime.audit.record("submission_reconciled", {
             "symbol": payload.symbol, "operator_confirmed": True,
