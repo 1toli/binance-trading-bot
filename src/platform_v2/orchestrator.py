@@ -39,6 +39,10 @@ class TradingOrchestrator:
         submission_started = False
         client_order_id = ""
         try:
+            blocked_check = getattr(self.audit, "is_symbol_blocked", None)
+            if callable(blocked_check) and await blocked_check(symbol):
+                return {"status": "submission_unknown_reconcile_required",
+                        "reason": "A previous order submission is unresolved; manual exchange reconciliation is required"}
             snapshot = await self.market.snapshot(symbol, self.intervals)
             snapshot.validate()
             if snapshot.symbol.upper() != symbol.upper():
@@ -159,6 +163,10 @@ class TradingOrchestrator:
                         "verified": bool(protection_result.get("verified")),
                     })
                 else:
+                    await self.audit.record("submission_unknown", {
+                        "symbol": symbol, "client_order_id": client_order_id,
+                        "reason": "entry_fill_or_protection_not_confirmed",
+                    })
                     return {"status": "entry_pending_reconcile_required",
                             "client_order_id": client_order_id,
                             "reason": "Entry fill is not confirmed and protection is not installed; reconcile exchange state before retrying"}
@@ -179,6 +187,13 @@ class TradingOrchestrator:
             except Exception:
                 pass
             if submission_started:
+                try:
+                    await self.audit.record("submission_unknown", {
+                        "symbol": symbol, "client_order_id": client_order_id,
+                        "error_type": type(exc).__name__,
+                    })
+                except Exception:
+                    pass
                 return {"status": "submission_unknown_reconcile_required",
                         "client_order_id": client_order_id,
                         "reason": "Order outcome is uncertain; reconcile exchange orders before retrying"}
