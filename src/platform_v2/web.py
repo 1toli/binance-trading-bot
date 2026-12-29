@@ -281,6 +281,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="Futures Demo is disabled")
         if not payload.exchange_checked:
             raise HTTPException(status_code=400, detail="Explicit exchange review confirmation is required")
+        if runtime.risk_context.user_authorized or runtime.automation.running:
+            raise HTTPException(status_code=409, detail="Stop automation and revoke authorization before manual reconciliation")
         account = await runtime.execution.reconcile_account(symbol=payload.symbol)
         if not account.get("reconciled") or not account.get("canTrade"):
             raise HTTPException(status_code=409, detail="Exchange account reconciliation is not healthy")
