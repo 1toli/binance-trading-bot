@@ -229,3 +229,24 @@ async def test_orchestrator_rechecks_authorization_immediately_before_entry():
     assert result["status"] == "rejected"
     assert "Final pre-submit check" in result["reason"]
     assert execution.orders == []
+
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_blocks_symbol_with_persisted_unknown_submission():
+    class BlockedAudit(FakeAudit):
+        async def is_symbol_blocked(self, symbol):
+            return symbol == "BTCUSDT"
+
+    execution = FakeExecution()
+    service = TradingOrchestrator(
+        market=FakeMarket(), strategy=FakeStrategy(), ai=FakeAI(),
+        risk_context=FakeRiskContext(),
+        risk_gate=RiskGate(RiskLimits(Decimal("500"), Decimal("50"), Decimal("5"))),
+        execution=execution, audit=BlockedAudit(), intervals=("5m",),
+    )
+    result = await service.evaluate_and_execute(
+        symbol="BTCUSDT", proposed_notional=Decimal("100"),
+    )
+    assert result["status"] == "submission_unknown_reconcile_required"
+    assert execution.orders == []
