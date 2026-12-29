@@ -95,11 +95,11 @@ async function refreshMarket(){
   $("marketPrice").textContent=symbol+"  "+data.mark_price+" USDT";
   $("marketUpdated").textContent="資料時間："+data.observed_at+" · 價格來源："+data.price_source+" · WebSocket："+String(!!(data.stream_health&&data.stream_health.connected));
 }
-function processAutomation(automation,authorized){
+function processAutomation(automation,authorized,tradable){
   $("demoState").textContent=automation.running?"Demo 自動交易運行中":(authorized?"Demo 已授權，未運行":"Demo 未授權");
   $("demoAuthorize").disabled=!!authorized;
   $("demoRevoke").disabled=!authorized;
-  $("demoEvaluate").disabled=!authorized||!!automation.running;
+  $("demoEvaluate").disabled=!authorized||!!automation.running||tradable===false;
   $("demoReconcile").disabled=!!authorized||!!automation.running;
   for(const [symbol,result] of Object.entries(automation.last_results||{})){
     const state=String(result.status||"");
@@ -130,7 +130,7 @@ async function refreshDemo(){
     return;
   }
   const automation=data.automation||{};
-  processAutomation(automation,data.authorized);
+  processAutomation(automation,data.authorized,data.tradable);
   const a=data.account||{};
   $("demoResult").textContent="可用餘額："+(a.availableBalance||"—")+" USDT\n每日已實現損益："+(a.dailyRealizedPnl||"0")+" USDT\n持倉："+JSON.stringify(a.positions||[])+"\n交易所可交易："+String(!!a.canTrade)+"\n帳戶已核對："+String(!!a.reconciled)+"\n自動掃描："+JSON.stringify(automation.symbols||[])+" / "+String(automation.interval_seconds||0)+" 秒\n最近結果："+JSON.stringify(automation.last_results||{})+"\n保護單維護："+JSON.stringify(data.protection_maintenance||{})+"\n行情流："+JSON.stringify(data.market_stream||{});
 }
