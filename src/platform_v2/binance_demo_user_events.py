@@ -39,6 +39,12 @@ class DemoUserEventState:
         return ":".join((event_type, str(event.get("E", "")),
                          str(event.get("T", ""))))
 
+    def reset_stream(self) -> None:
+        """Mark a newly-created listenKey as awaiting its first valid event."""
+        self.stream_expired = False
+        self.last_event_at = None
+        self.last_event_type = None
+
     def ingest(self, event: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(event, dict) or not isinstance(event.get("e"), str):
             self.invalid_events += 1
