@@ -32,6 +32,10 @@ def test_expired_stream_is_never_healthy_again_without_new_state():
     state.ingest({"e": "listenKeyExpired"})
     assert not state.healthy()
     assert state.health()["stream_expired"] is True
+    state.reset_stream()
+    assert not state.healthy()
+    state.ingest({"e": "ACCOUNT_UPDATE", "E": 2, "T": 2, "a": {}})
+    assert state.healthy()
 
 
 def test_stale_or_invalid_events_do_not_mark_stream_healthy():
