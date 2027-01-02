@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.logger import logger
 from src.config import settings
 from src.utils.database import async_db_manager
-from src.services.binance_client import binance_client
+from src.services.binance_futures_client import binance_futures_client
 from src.models.trading import (
     Position, Order, EmergencyEvent, StateSnapshot as StateSnapshotModel,
     PositionStatus, OrderStatus, EmergencyEventType
@@ -200,7 +200,7 @@ class StateManager:
     async def _get_portfolio_state(self) -> Dict[str, Any]:
         """獲取投資組合狀態 - 從 Binance API"""
         try:
-            balances = await binance_client.get_balances()
+            balances = await binance_futures_client.get_balance()
 
             total_value = Decimal('0')
             available_balance = Decimal('0')
@@ -208,8 +208,9 @@ class StateManager:
 
             for balance in balances:
                 asset = balance['asset']
-                free = Decimal(balance['free'])
-                locked = Decimal(balance['locked'])
+                free = Decimal(balance.get('availableBalance') or '0')
+                total = Decimal(balance.get('balance') or '0')
+                locked = max(total - free, Decimal('0'))
 
                 # 簡單計算：只考慮 USDT
                 if asset == 'USDT':
@@ -239,7 +240,7 @@ class StateManager:
 
         # 1. 從 Binance API 獲取真實掛單
         try:
-            binance_orders = await binance_client.get_open_orders()
+            binance_orders = await binance_futures_client.get_open_orders()
             orders.extend(binance_orders)
             logger.debug(f"Got {len(binance_orders)} open orders from Binance")
         except Exception as e:
@@ -295,9 +296,9 @@ class StateManager:
     async def _get_balance(self) -> Dict[str, float]:
         """獲取賬戶餘額 - 從 Binance API"""
         try:
-            balances = await binance_client.get_balances()
+            balances = await binance_futures_client.get_balance()
             return {
-                b['asset']: float(Decimal(b['free']) + Decimal(b['locked']))
+                b['asset']: float(Decimal(b.get('balance') or '0'))
                 for b in balances
             }
         except Exception as e:
@@ -309,12 +310,12 @@ class StateManager:
         logger.info("Cancelling all open orders...")
 
         try:
-            open_orders = await binance_client.get_open_orders()
+            open_orders = await binance_futures_client.get_open_orders()
             cancelled_count = 0
 
             for order in open_orders:
                 try:
-                    await binance_client.cancel_order(
+                    await binance_futures_client.cancel_order(
                         symbol=order['symbol'],
                         order_id=order['orderId']
                     )
@@ -371,7 +372,7 @@ class BinanceConnection:
         """连接到 Binance"""
         try:
             # 測試連接
-            await binance_client.get_ticker_price("BTCUSDT")
+            await binance_futures_client.get_ticker_price("BTCUSDT")
             self.status = ConnectionStatus.CONNECTED
             logger.info("Connected to Binance (primary)")
         except Exception as e:
@@ -379,59 +380,35 @@ class BinanceConnection:
             logger.error(f"Failed to connect to Binance: {e}")
             raise
 
-    async def execute(self, order: Dict) -> Dict:
-        """执行订单"""
-        if self.status != ConnectionStatus.CONNECTED:
-            raise ConnectionError("Not connected to Binance")
+    async def disconnect(self):
+        """Mark the health-check connection as disconnected.
 
-        result = await binance_client.create_order(
-            symbol=order['symbol'],
-            side=order['side'],
-            order_type=order.get('order_type', 'MARKET'),
-            quantity=Decimal(str(order['quantity'])),
-            price=Decimal(str(order['price'])) if order.get('price') else None
+        The Futures client is shared application infrastructure and is not
+        closed here; this method only updates this adapter's lifecycle state.
+        """
+        self.status = ConnectionStatus.DISCONNECTED
+        logger.info("Disconnected Binance primary health-check adapter")
+
+    async def execute(self, order: Dict) -> Dict:
+        """Direct execution is disabled; use FuturesOrderExecutor."""
+        raise RuntimeError(
+            "Direct order execution is disabled. "
+            "Submit orders through futures_order_executor so all risk gates apply."
         )
 
-        return result
-
-    async def disconnect(self):
-        """断开连接"""
-        self.status = ConnectionStatus.DISCONNECTED
-        logger.info("Disconnected from Binance (primary)")
-
-
-class BinanceBackupConnection:
-    """备用 Binance 连接（使用不同 endpoint）"""
-
-    def __init__(self):
-        self.status = ConnectionStatus.DISCONNECTED
+class BinanceBackupConnection(BinanceConnection):
+    """Legacy backup adapter kept for compatibility; direct orders remain blocked."""
 
     async def connect(self):
-        """连接到备用服务器"""
-        try:
-            # 備用連接使用相同客戶端，但可以配置不同 endpoint
-            self.status = ConnectionStatus.CONNECTED
-            logger.info("Connected to Binance (backup)")
-        except Exception as e:
-            self.status = ConnectionStatus.FAILED
-            logger.error(f"Failed to connect to Binance backup: {e}")
-            raise
+        await binance_futures_client.get_ticker_price("BTCUSDT")
+        self.status = ConnectionStatus.CONNECTED
+        logger.info("Connected to Binance Futures (backup health check only)")
 
     async def execute(self, order: Dict) -> Dict:
-        """执行订单"""
-        if self.status != ConnectionStatus.CONNECTED:
-            raise ConnectionError("Not connected to Binance backup")
-
-        # 使用相同的客戶端執行
-        result = await binance_client.create_order(
-            symbol=order['symbol'],
-            side=order['side'],
-            order_type=order.get('order_type', 'MARKET'),
-            quantity=Decimal(str(order['quantity'])),
-            price=Decimal(str(order['price'])) if order.get('price') else None
+        raise RuntimeError(
+            "Backup direct order execution is disabled. "
+            "Submit orders through futures_order_executor so all risk gates apply."
         )
-
-        return result
 
 
 class FaultTolerantTradingEngine:
@@ -670,10 +647,10 @@ class FaultTolerantTradingEngine:
 
             # 2. 取消所有开放订单
             logger.info("Cancelling all open orders...")
-            open_orders = await binance_client.get_open_orders()
+            open_orders = await binance_futures_client.get_open_orders()
             for order in open_orders:
                 try:
-                    await binance_client.cancel_order(
+                    await binance_futures_client.cancel_order(
                         symbol=order['symbol'],
                         order_id=order['orderId']
                     )

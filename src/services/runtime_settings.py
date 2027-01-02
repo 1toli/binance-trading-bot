@@ -32,7 +32,8 @@ class RuntimeSettings:
     def __init__(self):
         # 可動態修改的設定（從 config.py 初始化）
         self._trading_enabled: bool = settings.TRADING_ENABLED
-        self._dry_run: bool = settings.DRY_RUN
+        self._default_dry_run: bool = settings.DRY_RUN
+        self._dry_run: bool = self._default_dry_run
 
         # 變更歷史記錄
         self._change_history: List[SettingChange] = []
@@ -108,11 +109,15 @@ class RuntimeSettings:
         """
         async with self._lock:
             if self._dry_run == value:
+                settings.DRY_RUN = value
                 logger.debug(f"dry_run already set to {value}, no change needed")
                 return True
 
             old_value = self._dry_run
             self._dry_run = value
+            # Keep static safety checks in the risk manager and Futures client
+            # synchronized with the authenticated runtime setting API.
+            settings.DRY_RUN = value
 
             # 記錄變更
             self._record_change("dry_run", old_value, value, changed_by)
@@ -192,9 +197,10 @@ class RuntimeSettings:
         ]
 
     def reset_to_defaults(self):
-        """重置為 config.py 中的預設值"""
+        """重置為初始化時讀取的配置預設值"""
         self._trading_enabled = settings.TRADING_ENABLED
-        self._dry_run = settings.DRY_RUN
+        self._dry_run = self._default_dry_run
+        settings.DRY_RUN = self._default_dry_run
         logger.info("RuntimeSettings reset to defaults from config.py")
 
 

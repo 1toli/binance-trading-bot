@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     # ==================== Binance API 配置 ====================
     BINANCE_API_KEY: Optional[str] = None
     BINANCE_API_SECRET: Optional[str] = None
+    # Legacy shared switch: for USDⓈ-M Futures, True selects Binance Demo
+    # endpoints (not the older Spot Testnet service).
     BINANCE_TESTNET: bool = True
 
     @property
@@ -107,6 +109,21 @@ class Settings(BaseSettings):
         if self.BINANCE_TESTNET:
             return "wss://stream.testnet.binance.vision/ws"
         return "wss://stream.binance.com:9443/ws"
+
+    @property
+    def BINANCE_FUTURES_WS_URL(self) -> str:
+        """Binance USDⓈ-M Futures market-stream URL."""
+        if self.BINANCE_TESTNET:
+            return "wss://demo-fstream.binance.com"
+        return "wss://fstream.binance.com/market"
+
+    @property
+    def BINANCE_FUTURES_PRIVATE_WS_URL(self) -> str:
+        """USD-M Futures private stream base URL."""
+        if self.BINANCE_TESTNET:
+            # Match the Demo REST API host so its listenKey is accepted.
+            return "wss://demo-fstream.binance.com"
+        return "wss://fstream.binance.com/private/ws"
 
     # ==================== Telegram 通知配置 ====================
     TELEGRAM_TOKEN: Optional[str] = None
@@ -142,7 +159,7 @@ class Settings(BaseSettings):
     # ==================== 交易配置 ====================
     TRADING_ENABLED: bool = True  # 是否啟用交易功能
     DRY_RUN: bool = True  # 安全預設：True=只記錄不下單；要真實下單須顯式設定 DRY_RUN=false
-    AUTO_START_TRADING: bool = True  # 啟動時自動開始交易循環
+    AUTO_START_TRADING: bool = False  # 安全預設：服務啟動不自動啟動交易引擎
     TRADING_PAIRS: List[str] = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "DOGEUSDT"]
     DEFAULT_TRADING_PAIR: str = "BTCUSDT"
 
@@ -195,6 +212,8 @@ class Settings(BaseSettings):
         description="JWT signing key - MUST be set via SECRET_KEY env var (no insecure default)"
     )
     API_KEY_ROTATION_DAYS: int = 30  # API密钥轮换周期（天）
+    # Optional read-only key for the mobile dashboard; loadable from .env.
+    DASHBOARD_API_KEY: Optional[str] = None
 
     # ==================== 审计日志配置 ====================
     AUDIT_LOG_ENABLED: bool = True

@@ -1,0 +1,167 @@
+"""安全的 Binance USDⓈ-M Futures 订单执行器。"""
+
+from datetime import datetime
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from typing import Dict, Optional
+
+from src.config import settings
+from src.logger import logger
+from src.services.binance_futures_client import binance_futures_client
+from src.services.risk_manager import Order, risk_management_system
+from src.services.order_executor import ExecutionResult
+
+
+class FuturesOrderExecutor:
+    """USDⓈ-M Futures 执行器；只允许 Demo 下单，实盘保持锁定。"""
+
+    def __init__(self) -> None:
+        self._symbol_filters: Dict[str, Dict] = {}
+
+    def _failure(self, message: str) -> list:
+        return [ExecutionResult(
+            success=False,
+            order_id=None,
+            executed_price=None,
+            executed_quantity=Decimal("0"),
+            total_cost=Decimal("0"),
+            commission=Decimal("0"),
+            timestamp=datetime.utcnow(),
+            error_message=message,
+        )]
+
+    async def _get_filters(self, symbol: str) -> Dict:
+        symbol = symbol.upper()
+        if symbol not in self._symbol_filters:
+            info = await binance_futures_client.get_exchange_info()
+            item = next(
+                (x for x in info.get("symbols", []) if x.get("symbol") == symbol),
+                None,
+            )
+            if not item:
+                raise ValueError(f"Unknown USDⓈ-M Futures symbol: {symbol}")
+            if (
+                item.get("contractType") != "PERPETUAL"
+                or item.get("quoteAsset") != "USDT"
+                or item.get("marginAsset") != "USDT"
+            ):
+                raise ValueError(f"{symbol} is not a USDT-margined perpetual contract")
+            self._symbol_filters[symbol] = {
+                f.get("filterType"): f for f in item.get("filters", [])
+            }
+        return self._symbol_filters[symbol]
+
+    async def execute_order(self, order: Order) -> list:
+        """风险验证、数量精度校验后，向 Futures Demo 提交订单。"""
+        try:
+            if settings.DRY_RUN:
+                return self._failure("DRY_RUN is enabled; exchange order submission is blocked.")
+            if not settings.BINANCE_TESTNET:
+                return self._failure("Live Futures execution is disabled; only Futures Demo is allowed.")
+
+            mode = await binance_futures_client.get_position_mode()
+            if mode.get("dualSidePosition"):
+                return self._failure(
+                    "Hedge Mode is not supported yet; switch the Futures account to One-way Mode."
+                )
+
+            ticker = await binance_futures_client.get_ticker_price(order.symbol)
+            if isinstance(ticker, list):
+                ticker = next((x for x in ticker if x.get("symbol") == order.symbol), None)
+            if not isinstance(ticker, dict) or not ticker.get("price"):
+                return self._failure(f"Unable to obtain Futures price for {order.symbol}")
+            market_price = Decimal(str(ticker["price"]))
+
+            # Market orders must be risk-checked against a live Futures price,
+            # never against a missing or client-supplied placeholder price.
+            if order.order_type.upper() == "MARKET" or order.price is None:
+                order.price = market_price
+
+            filters = await self._get_filters(order.symbol)
+            order_type = order.order_type.upper()
+            lot = (
+                filters.get("MARKET_LOT_SIZE") if order_type == "MARKET"
+                else filters.get("LOT_SIZE")
+            ) or filters.get("LOT_SIZE") or filters.get("MARKET_LOT_SIZE")
+            if not lot:
+                return self._failure(f"Missing quantity filters for {order.symbol}")
+
+            step = Decimal(str(lot.get("stepSize") or "0"))
+            min_qty = Decimal(str(lot.get("minQty") or "0"))
+            quantity = Decimal(str(order.quantity))
+            if step <= 0 or quantity <= 0:
+                return self._failure("Invalid order quantity or exchange step size.")
+            quantity = (quantity / step).to_integral_value(rounding=ROUND_DOWN) * step
+            if quantity < min_qty or quantity <= 0:
+                return self._failure(f"Quantity is below the Futures minimum for {order.symbol}.")
+            order.quantity = quantity
+
+            effective_price = market_price
+            if order_type == "LIMIT":
+                price_filter = filters.get("PRICE_FILTER") or {}
+                tick_size = Decimal(str(price_filter.get("tickSize") or "0"))
+                if tick_size <= 0:
+                    return self._failure(f"Missing price tick size for {order.symbol}")
+                requested_price = Decimal(str(order.price))
+                if requested_price <= 0:
+                    return self._failure("Limit price must be positive.")
+                effective_price = (
+                    (requested_price / tick_size).to_integral_value(rounding=ROUND_DOWN)
+                    * tick_size
+                )
+                min_price = Decimal(str(price_filter.get("minPrice") or "0"))
+                max_price = Decimal(str(price_filter.get("maxPrice") or "0"))
+                if effective_price < min_price or (max_price > 0 and effective_price > max_price):
+                    return self._failure(f"Limit price is outside the Futures price filter for {order.symbol}.")
+                order.price = effective_price
+
+            notional_filter = filters.get("MIN_NOTIONAL") or filters.get("NOTIONAL") or {}
+            min_notional = Decimal(str(
+                notional_filter.get("notional")
+                or notional_filter.get("minNotional")
+                or "0"
+            ))
+            order_notional = quantity * effective_price
+            if order_notional < min_notional:
+                return self._failure(
+                    f"Order notional {order_notional} is below exchange minimum {min_notional}."
+                )
+
+            # Validate the exact rounded quantity/price that will be submitted.
+            validation = await risk_management_system.validate_order(order)
+            if not validation.is_valid:
+                return self._failure(f"Risk rejected order: {validation.reason}")
+
+            response = await binance_futures_client.create_order(
+                symbol=order.symbol,
+                side=order.side,
+                order_type=order.order_type,
+                quantity=quantity,
+                price=order.price,
+                reduce_only=order.reduce_only,
+            )
+            executed_qty = Decimal(str(response.get("executedQty") or "0"))
+            executed_price = Decimal(str(response.get("avgPrice") or "0"))
+            if executed_price <= 0:
+                executed_price = market_price
+            quote = Decimal(str(response.get("cumQuote") or (executed_qty * executed_price)))
+            status = str(response.get("status") or "")
+            success = executed_qty > 0 and (status == "FILLED" or (status == "PARTIALLY_FILLED" and not order.reduce_only))
+            return [ExecutionResult(
+                success=success,
+                order_id=str(response.get("orderId")) if response.get("orderId") is not None else None,
+                executed_price=executed_price if executed_qty > 0 else None,
+                executed_quantity=executed_qty,
+                total_cost=quote,
+                commission=Decimal("0"),
+                timestamp=datetime.utcnow(),
+                error_message=None if success else f"Futures order status: {status or 'unknown'}",
+            )]
+        except (InvalidOperation, ValueError) as e:
+            logger.warning(f"Futures order validation failed: {e}")
+            return self._failure(str(e))
+        except Exception as e:
+            logger.error(f"Futures order execution failed: {e}", exc_info=True)
+            return self._failure(str(e))
+
+
+futures_order_executor = FuturesOrderExecutor()

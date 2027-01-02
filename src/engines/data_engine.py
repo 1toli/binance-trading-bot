@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import json
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Callable, Any
 from dataclasses import dataclass, field
 from enum import Enum
@@ -20,6 +21,7 @@ import pandas as pd
 import numpy as np
 
 from src.config import settings
+from src.services.binance_futures_client import binance_futures_client
 from src.logger import logger
 from src.features.technical import TechnicalFeatures
 from src.features.feature_store import feature_store
@@ -72,10 +74,26 @@ class DataEngine:
     def __init__(self, config: Optional[SubscriptionConfig] = None):
         self.config = config or SubscriptionConfig()
         self.state = ConnectionState.DISCONNECTED
+        self.route_states = {
+            "market": ConnectionState.DISCONNECTED,
+            "public": ConnectionState.DISCONNECTED,
+        }
 
-        # WebSocket
+        # Separate routed USD-M Futures sockets: regular market and public depth.
         self.ws = None
-        self.ws_url = settings.BINANCE_WS_URL
+        self.depth_ws = None
+        self.private_ws = None
+        self.listen_key: Optional[str] = None
+        self._latest_account_snapshot: Optional[dict] = None
+        self._latest_open_orders: List[dict] = []
+        self._latest_account_event: Optional[dict] = None
+        self._latest_order_event: Optional[dict] = None
+        self._private_last_event_at: Optional[str] = None
+        self._private_last_reconciled_at: Optional[str] = None
+        self.ws_url = settings.BINANCE_FUTURES_WS_URL
+        self.depth_ws_url = (self.ws_url if settings.BINANCE_TESTNET else self.ws_url.replace("/market", "/public"))
+        self._connection_tasks = []
+        self._latest_depth: Dict[str, dict] = {}
 
         # 數據緩存（內存）
         self._kline_cache: Dict[str, pd.DataFrame] = {}  # symbol:interval -> DataFrame
@@ -87,6 +105,9 @@ class DataEngine:
         # 回調函數
         self._callbacks: Dict[str, List[Callable]] = {
             'kline': [],
+            'depth': [],
+            'order': [],
+            'account': [],
             'signal': [],
             'error': []
         }
@@ -112,8 +133,14 @@ class DataEngine:
         # 初始化特徵存儲
         await feature_store.init()
 
-        # 啟動 WebSocket 連接
-        asyncio.create_task(self._connect_loop())
+        # Klines use /market; high-frequency depth uses a separate /public socket.
+        self._connection_tasks = [asyncio.create_task(self._connect_loop("market"))]
+        if self.config.include_depth:
+            self._connection_tasks.append(asyncio.create_task(self._connect_loop("public")))
+        if binance_futures_client.api_key and binance_futures_client.api_secret:
+            self._connection_tasks.append(asyncio.create_task(self._private_connect_loop()))
+        else:
+            logger.info("Futures private stream disabled: API credentials are not configured")
 
         # 啟動心跳檢測
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
@@ -122,74 +149,297 @@ class DataEngine:
         """停止數據引擎"""
         self._running = False
         self.state = ConnectionState.DISCONNECTED
+        for route in self.route_states:
+            self.route_states[route] = ConnectionState.DISCONNECTED
 
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
+            await asyncio.gather(self._heartbeat_task, return_exceptions=True)
+            self._heartbeat_task = None
 
-        if self.ws:
-            await self.ws.close()
+        for task in self._connection_tasks:
+            task.cancel()
+        if self._connection_tasks:
+            await asyncio.gather(*self._connection_tasks, return_exceptions=True)
+        self._connection_tasks.clear()
+        for connection in (self.ws, self.depth_ws, self.private_ws):
+            if connection:
+                await connection.close()
+        self.ws = None
+        self.depth_ws = None
+        self.private_ws = None
+        if self.listen_key:
+            try:
+                await binance_futures_client.close_listen_key(self.listen_key)
+            except Exception as exc:
+                logger.warning(f"Could not close Futures listenKey during shutdown: {exc}")
+            self.listen_key = None
 
         await feature_store.close()
         logger.info("DataEngine stopped")
 
-    async def _connect_loop(self):
-        """連接循環，處理重連"""
+    async def _connect_loop(self, route: str = "market"):
+        """Maintain an independently reconnecting Futures WebSocket route."""
+        retry_delay = 1
         while self._running:
+            self.route_states[route] = ConnectionState.CONNECTING
             try:
-                await self._connect()
+                await self._connect(route)
+                self.route_states[route] = ConnectionState.DISCONNECTED
+                retry_delay = 1
+            except asyncio.CancelledError:
+                self.route_states[route] = ConnectionState.DISCONNECTED
+                raise
             except Exception as e:
-                logger.error(f"WebSocket connection error: {e}")
+                logger.error(f"Futures {route} WebSocket error: {e}")
+                self.route_states[route] = ConnectionState.RECONNECTING
                 self.state = ConnectionState.RECONNECTING
+                if route == "market":
+                    self.ws = None
+                else:
+                    self.depth_ws = None
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, self._max_reconnect_delay)
 
-                # 指數退避
-                await asyncio.sleep(self._reconnect_delay)
-                self._reconnect_delay = min(
-                    self._reconnect_delay * 2,
-                    self._max_reconnect_delay
-                )
+    async def _private_connect_loop(self):
+        """Reconnect the USD-M Futures private stream and reconcile after gaps."""
+        retry_delay = 1
+        while self._running:
+            keepalive_task = None
+            reconcile_task = None
+            try:
+                self.listen_key = await binance_futures_client.create_listen_key()
+                base = settings.BINANCE_FUTURES_PRIVATE_WS_URL.rstrip("/")
+                if settings.BINANCE_TESTNET:
+                    # USD-M Futures Demo uses root + /ws/<listenKey>.
+                    url = f"{base.rstrip('/')}/ws/{self.listen_key}"
+                else:
+                    url = f"{base}?listenKey={self.listen_key}&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE"
+                logger.info("Connecting to Binance USD-M Futures private user stream")
+                async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
+                    self.private_ws = ws
+                    retry_delay = 1
+                    logger.info("Futures private user stream connected")
+                    keepalive_task = asyncio.create_task(self._private_keepalive_loop())
+                    await self._reconcile_private_state()
+                    reconcile_task = asyncio.create_task(self._private_reconcile_loop())
+                    async for message in ws:
+                        if not self._running:
+                            break
+                        if await self._handle_private_message(message):
+                            break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error(f"Futures private WebSocket error: {exc}")
+            finally:
+                for background_task in (keepalive_task, reconcile_task):
+                    if background_task:
+                        background_task.cancel()
+                        await asyncio.gather(background_task, return_exceptions=True)
+                self.private_ws = None
+                if self.listen_key:
+                    try:
+                        await binance_futures_client.close_listen_key(self.listen_key)
+                    except Exception as exc:
+                        logger.warning(f"Could not close stale Futures listenKey: {exc}")
+                    self.listen_key = None
+            if self._running:
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, self._max_reconnect_delay)
 
-    async def _connect(self):
-        """建立 WebSocket 連接"""
+    async def _private_keepalive_loop(self):
+        """Refresh the 60-minute listenKey well before expiry."""
+        while self._running and self.listen_key:
+            await asyncio.sleep(30 * 60)
+            if not self._running or not self.listen_key:
+                return
+            try:
+                await binance_futures_client.keepalive_listen_key(self.listen_key)
+            except Exception as exc:
+                logger.error(f"Futures listenKey keepalive failed; reconnecting: {exc}")
+                if self.private_ws:
+                    await self.private_ws.close()
+                return
+
+    async def _reconcile_private_state(self, include_orders: bool = True):
+        """Refresh the REST account snapshot and optionally reconcile open orders."""
+        try:
+            account = await binance_futures_client.get_account_info()
+            self._latest_account_snapshot = account
+            await self._emit_callback("account", {"event": "REST_RECONCILIATION", "account": account})
+            if include_orders:
+                orders = await binance_futures_client.get_open_orders()
+                self._latest_open_orders = orders
+                await self._emit_callback("order", {"event": "REST_RECONCILIATION", "open_orders": orders})
+            self._private_last_reconciled_at = datetime.utcnow().isoformat()
+        except Exception as exc:
+            logger.warning(f"Futures private REST reconciliation failed: {exc}")
+
+    async def _private_reconcile_loop(self):
+        """Refresh account fields absent from ACCOUNT_UPDATE every minute."""
+        cycle = 0
+        while self._running and self.private_ws is not None:
+            await asyncio.sleep(60)
+            if not self._running or self.private_ws is None:
+                return
+            cycle += 1
+            # Account info is refreshed every minute; all-symbol open orders are
+            # reconciled less frequently to avoid unnecessary request weight.
+            await self._reconcile_private_state(include_orders=(cycle % 5 == 0))
+
+    async def _handle_private_message(self, message: str) -> bool:
+        """Dispatch private account/order events. Return True to reconnect."""
+        try:
+            payload = json.loads(message)
+            if isinstance(payload, dict) and "data" in payload:
+                payload = payload["data"]
+            if not isinstance(payload, dict):
+                return False
+            event_type = payload.get("e")
+            if event_type == "ORDER_TRADE_UPDATE":
+                self._latest_order_event = payload
+                self._private_last_event_at = datetime.utcnow().isoformat()
+                # Keep the REST-style open-order snapshot current from stream events.
+                order = payload.get("o") or {}
+                symbol = order.get("s")
+                order_id = order.get("i")
+                status = order.get("X")
+                if symbol and order_id is not None:
+                    self._latest_open_orders = [
+                        item for item in self._latest_open_orders
+                        if not (
+                            item.get("symbol") == symbol
+                            and str(item.get("orderId")) == str(order_id)
+                        )
+                    ]
+                    if status not in {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}:
+                        self._latest_open_orders.append({
+                            "symbol": symbol,
+                            "orderId": order_id,
+                            "clientOrderId": order.get("c"),
+                            "side": order.get("S"),
+                            "type": order.get("o"),
+                            "status": status,
+                            "origQty": order.get("q"),
+                            "executedQty": order.get("z"),
+                            "avgPrice": order.get("ap"),
+                            "price": order.get("p"),
+                            "reduceOnly": order.get("R"),
+                            "updateTime": payload.get("T") or payload.get("E"),
+                        })
+                await self._emit_callback("order", payload)
+            elif event_type == "ACCOUNT_UPDATE":
+                self._latest_account_event = payload
+                self._private_last_event_at = datetime.utcnow().isoformat()
+                # Merge incremental account updates into the last REST snapshot so
+                # dashboard positions/balances do not remain stale between reconnects.
+                if self._latest_account_snapshot is None:
+                    self._latest_account_snapshot = {"assets": [], "positions": []}
+                account_update = payload.get("a") or {}
+                assets = self._latest_account_snapshot.setdefault("assets", [])
+                for update in account_update.get("B") or []:
+                    asset_code = update.get("a")
+                    if not asset_code:
+                        continue
+                    asset = next((x for x in assets if x.get("asset") == asset_code), None)
+                    if asset is None:
+                        asset = {"asset": asset_code}
+                        assets.append(asset)
+                    if "wb" in update:
+                        asset["walletBalance"] = update["wb"]
+                    if "cw" in update:
+                        asset["crossWalletBalance"] = update["cw"]
+                positions = self._latest_account_snapshot.setdefault("positions", [])
+                for update in account_update.get("P") or []:
+                    symbol = update.get("s")
+                    position_side = update.get("ps", "BOTH")
+                    if not symbol:
+                        continue
+                    position = next(
+                        (
+                            x for x in positions
+                            if x.get("symbol") == symbol
+                            and x.get("positionSide", "BOTH") == position_side
+                        ),
+                        None,
+                    )
+                    if position is None:
+                        position = {"symbol": symbol, "positionSide": position_side}
+                        positions.append(position)
+                    field_map = {
+                        "pa": "positionAmt",
+                        "ep": "entryPrice",
+                        "cr": "initialMargin",
+                        "up": "unrealizedProfit",
+                        "mt": "marginType",
+                        "iw": "isolatedWallet",
+                        "ma": "maintMargin",
+                    }
+                    for source, target in field_map.items():
+                        if source in update:
+                            position[target] = update[source]
+                try:
+                    self._latest_account_snapshot["totalUnrealizedProfit"] = str(
+                        sum(
+                            Decimal(str(position.get("unrealizedProfit") or "0"))
+                            for position in positions
+                        )
+                    )
+                except (InvalidOperation, TypeError, ValueError):
+                    pass
+                await self._emit_callback("account", payload)
+            elif event_type == "MARGIN_CALL":
+                self._latest_account_event = payload
+                self._private_last_event_at = datetime.utcnow().isoformat()
+                await self._emit_callback("account", payload)
+            elif event_type == "listenKeyExpired":
+                logger.warning("Futures listenKey expired; creating a new stream")
+                return True
+            return False
+        except Exception as exc:
+            logger.error(f"Error handling Futures private event: {exc}")
+            await self._emit_callback("error", {"error": str(exc), "source": "private"})
+            return False
+
+    async def _connect(self, route: str = "market"):
+        """Connect to the correct routed USD-M Futures stream endpoint."""
         self.state = ConnectionState.CONNECTING
-
-        # 構建訂閱流
-        streams = self._build_streams()
-        # 移除 ws_url 結尾的 /ws，因為多流訂閱使用 /stream 格式
-        base_ws_url = self.ws_url.rstrip('/ws')
+        streams = self._build_streams(route)
+        if not streams:
+            return
+        base_ws_url = self.ws_url.rstrip("/") if route == "market" else self.depth_ws_url.rstrip("/")
         url = f"{base_ws_url}/stream?streams={'/'.join(streams)}"
+        logger.info(f"Connecting to Futures {route} WebSocket: {url[:120]}...")
+        try:
+            async with websockets.connect(url, ping_interval=20, ping_timeout=10, close_timeout=5) as ws:
+                if route == "market":
+                    self.ws = ws
+                else:
+                    self.depth_ws = ws
+                self.state = ConnectionState.CONNECTED
+                self.route_states[route] = ConnectionState.CONNECTED
+                logger.info(f"Futures {route} WebSocket connected")
+                async for message in ws:
+                    await self._handle_message(message)
+        finally:
+            # Do not retain a closed socket after a normal close or cancellation.
+            if route == "market":
+                self.ws = None
+            else:
+                self.depth_ws = None
+            self.route_states[route] = ConnectionState.DISCONNECTED
 
-        logger.info(f"Connecting to WebSocket: {url[:100]}...")
-
-        async with websockets.connect(
-            url,
-            ping_interval=20,
-            ping_timeout=10,
-            close_timeout=5
-        ) as ws:
-            self.ws = ws
-            self.state = ConnectionState.CONNECTED
-            self._reconnect_delay = 1  # 重置延遲
-            logger.info("WebSocket connected successfully")
-
-            # 接收消息循環
-            async for message in ws:
-                await self._handle_message(message)
-
-    def _build_streams(self) -> List[str]:
-        """構建 WebSocket 訂閱流列表"""
+    def _build_streams(self, route: str = "market") -> List[str]:
+        """Build stream names for a specific Binance Futures route."""
         streams = []
-
         for symbol in self.config.symbols:
             symbol_lower = symbol.lower()
-
-            # K 線流
-            for interval in self.config.intervals:
-                streams.append(f"{symbol_lower}@kline_{interval}")
-
-            # 深度流（可選）
-            if self.config.include_depth:
+            if route == "market":
+                for interval in self.config.intervals:
+                    streams.append(f"{symbol_lower}@kline_{interval}")
+            elif route == "public" and self.config.include_depth:
                 streams.append(f"{symbol_lower}@depth{self.config.depth_levels}@100ms")
-
         return streams
 
     async def _heartbeat_loop(self):
@@ -263,9 +513,22 @@ class DataEngine:
             logger.error(f"Error handling kline: {e}")
 
     async def _handle_depth(self, data: dict):
-        """處理深度數據"""
-        # TODO: 實現深度數據處理
-        pass
+        """Cache partial depth updates and notify depth subscribers."""
+        try:
+            symbol = str(data.get("s", "")).upper()
+            if not symbol:
+                return
+            depth = {
+                "symbol": symbol,
+                "event_time": data.get("E"),
+                "update_id": data.get("lastUpdateId", data.get("u")),
+                "bids": data.get("bids", data.get("b", [])),
+                "asks": data.get("asks", data.get("a", [])),
+            }
+            self._latest_depth[symbol] = depth
+            await self._emit_callback("depth", depth)
+        except Exception as e:
+            logger.error(f"Error handling Futures depth update: {e}")
 
     async def _update_kline_cache(self, cache_key: str, kline: KlineData):
         """更新 K 線緩存"""
@@ -416,6 +679,15 @@ class DataEngine:
         """註冊 K 線回調"""
         self._callbacks['kline'].append(callback)
 
+    def on_order(self, callback: Callable):
+        """Register Futures order lifecycle callbacks."""
+        self._callbacks["order"].append(callback)
+
+    def on_account(self, callback: Callable):
+        """Register Futures account and position callbacks."""
+
+        self._callbacks["account"].append(callback)
+
     def on_signal(self, callback: Callable):
         """註冊信號回調"""
         self._callbacks['signal'].append(callback)
@@ -472,15 +744,34 @@ class DataEngine:
 
     # ==================== 狀態信息 ====================
 
+    def get_private_status(self) -> Dict[str, Any]:
+        """Return cached private account state for authenticated API consumers only."""
+        return {
+            "enabled": bool(binance_futures_client.api_key and binance_futures_client.api_secret),
+            "connected": self.private_ws is not None,
+            "last_event_at": self._private_last_event_at,
+            "last_reconciled_at": self._private_last_reconciled_at,
+            "account": self._latest_account_snapshot,
+            "latest_account_event": self._latest_account_event,
+            "latest_order_event": self._latest_order_event,
+            "open_orders": self._latest_open_orders,
+        }
+
     def get_status(self) -> Dict[str, Any]:
         """獲取引擎狀態"""
         return {
             'state': self.state.value,
+            'market_connected': self.route_states["market"] == ConnectionState.CONNECTED and self.ws is not None,
+            'public_connected': self.route_states["public"] == ConnectionState.CONNECTED and self.depth_ws is not None,
+            'market_state': self.route_states["market"].value,
+            'public_state': self.route_states["public"].value,
             'running': self._running,
             'symbols': self.config.symbols,
             'intervals': self.config.intervals,
             'cached_symbols': list(self._kline_cache.keys()),
-            'latest_prices': self._latest_prices
+            'latest_prices': self._latest_prices,
+            'private_stream_connected': self.private_ws is not None,
+            'private_stream_enabled': bool(binance_futures_client.api_key and binance_futures_client.api_secret)
         }
 
 

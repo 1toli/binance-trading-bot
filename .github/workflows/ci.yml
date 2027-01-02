@@ -1,5 +1,7 @@
 name: CI
 
+# Keep the full matrix running on the Futures integration branch.
+
 on:
   push:
   pull_request:
@@ -35,6 +37,19 @@ jobs:
 
       - name: Run test suite
         run: pytest
+
+      - name: Run USD-M Futures safety regression tests
+        run: >-
+          pytest -q
+          tests/unit/test_futures_private_stream.py
+          tests/unit/test_futures_order_executor.py
+          tests/unit/test_futures_websocket_config.py
+          tests/unit/test_futures_client_safety.py
+          tests/unit/test_futures_route_health.py
+          tests/unit/test_runtime_dry_run_sync.py
+          tests/unit/test_futures_socket_cleanup.py
+          tests/unit/test_futures_private_reconciliation.py
+          tests/unit/test_api_key_auth_no_dev_bypass.py
 
   secret-scan:
     name: Secret scan guard

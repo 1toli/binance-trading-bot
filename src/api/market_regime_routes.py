@@ -275,8 +275,8 @@ async def should_reduce_exposure():
 async def _fetch_current_price(symbol: str) -> float:
     """從幣安獲取當前價格"""
     try:
-        from src.services.binance_client import binance_client
-        ticker = await binance_client.get_ticker_price(symbol)
+        from src.services.binance_futures_client import binance_futures_client
+        ticker = await binance_futures_client.get_ticker_price(symbol)
         if isinstance(ticker, dict) and "price" in ticker:
             return float(ticker["price"])
         return 0.0

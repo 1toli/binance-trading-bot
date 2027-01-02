@@ -665,11 +665,11 @@ async def get_training_history():
 async def predict(request: PredictRequest):
     """使用訓練好的模型進行預測"""
     from src.engines.ml_trainer import ml_trainer, FeatureEngineer
-    from src.services.binance_client import binance_client
+    from src.services.binance_futures_client import binance_futures_client
 
     try:
         # 獲取最新數據
-        klines = await binance_client.get_klines(
+        klines = await binance_futures_client.get_klines(
             symbol=request.symbol,
             interval=request.interval,
             limit=100

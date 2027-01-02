@@ -9,7 +9,7 @@ from decimal import Decimal
 from src.logger import logger
 from src.services.risk_manager import Order, risk_management_system
 from src.services.fault_tolerance import fault_tolerant_engine
-from src.services.binance_client import binance_client
+from src.services.binance_futures_client import binance_futures_client
 
 
 @dataclass
@@ -55,7 +55,7 @@ class OrderBookAnalyzer:
                     return cached_data
 
             # 從 Binance 獲取訂單簿
-            order_book = await binance_client.get_order_book(symbol, limit=20)
+            order_book = await binance_futures_client.get_order_book(symbol, limit=20)
 
             if not order_book:
                 logger.warning(f"Failed to get order book for {symbol}, using fallback")
@@ -196,7 +196,7 @@ class SlippagePredictor:
         """获取波动率因子（基於實際市場數據）"""
         try:
             # 獲取 BTC 的最近波動率作為市場基準
-            klines = await binance_client.get_klines("BTCUSDT", "5m", limit=20)
+            klines = await binance_futures_client.get_klines("BTCUSDT", "5m", limit=20)
             if not klines or len(klines) < 10:
                 return 0.5
 
@@ -273,11 +273,10 @@ class SmartOrderExecutor:
         Args:
             order: 訂單物件
             strategy: 執行策略 (adaptive/twap/vwap/immediate)
-            skip_risk_check: 是否跳過風險檢查（用於平倉訂單）
+            skip_risk_check: Deprecated and ignored; every order is risk-validated.
         """
         try:
             from src.config import settings
-            from src.services.binance_client import binance_client
 
             # 🆕 0. 最低訂單金額檢查（MARKET 訂單需要獲取當前價格）
             min_order_value = getattr(settings, 'MIN_ORDER_VALUE', 6.0)
@@ -285,7 +284,7 @@ class SmartOrderExecutor:
             # 如果是 MARKET 訂單且沒有價格，從 Binance 獲取當前價格
             if order.price is None or float(order.price) == 0:
                 try:
-                    ticker = await binance_client.get_ticker_price(order.symbol)
+                    ticker = await binance_futures_client.get_ticker_price(order.symbol)
                     if not isinstance(ticker, dict) or "price" not in ticker:
                         raise ValueError(f"unexpected ticker response for {order.symbol}: {ticker!r}")
                     current_price = float(ticker["price"])
@@ -312,22 +311,21 @@ class SmartOrderExecutor:
                     error_message=f"Order value ${order_value:.2f} below minimum ${min_order_value}"
                 )]
 
-            # 1. 风险验证（可以跳過，用於從 API 已驗證過的訂單）
-            if not skip_risk_check:
-                validation = await risk_management_system.validate_order(order)
+            # Every order must pass risk validation, including reduce/close orders.
+            validation = await risk_management_system.validate_order(order)
 
-                if not validation.is_valid:
-                    logger.warning(f"Order rejected by risk system: {validation.reason}")
-                    return [ExecutionResult(
-                        success=False,
-                        order_id=None,
-                        executed_price=None,
-                        executed_quantity=Decimal('0'),
-                        total_cost=Decimal('0'),
-                        commission=Decimal('0'),
-                        timestamp=datetime.utcnow(),
-                        error_message=validation.reason
-                    )]
+            if not validation.is_valid:
+                logger.warning(f"Order rejected by risk system: {validation.reason}")
+                return [ExecutionResult(
+                    success=False,
+                    order_id=None,
+                    executed_price=None,
+                    executed_quantity=Decimal('0'),
+                    total_cost=Decimal('0'),
+                    commission=Decimal('0'),
+                    timestamp=datetime.utcnow(),
+                    error_message=validation.reason
+                )]
 
             # 2. 分析订单簿
             depth = await self.order_book_analyzer.analyze_depth(
@@ -498,138 +496,46 @@ class SmartOrderExecutor:
         chunk: OrderChunk,
         original_order: Order
     ) -> ExecutionResult:
-        """执行单个订单块"""
+        """通过统一 Futures 风控执行器提交一个订单分片。"""
         try:
-            logger.info(
-                f"Executing chunk {chunk.chunk_id}: "
-                f"{chunk.quantity} @ {chunk.price or 'MARKET'}"
+            from src.services.futures_order_executor import futures_order_executor
+
+            chunk_order = Order(
+                symbol=original_order.symbol,
+                side=original_order.side,
+                quantity=chunk.quantity,
+                price=chunk.price or original_order.price,
+                order_type=original_order.order_type,
+                reduce_only=original_order.reduce_only,
             )
-
-            # 构建订单
-            order_data = {
-                'symbol': original_order.symbol,
-                'side': original_order.side,
-                'quantity': float(chunk.quantity),
-                'price': float(chunk.price) if chunk.price else None,
-                'type': original_order.order_type
-            }
-
-            # 使用容错引擎执行
-            result = await fault_tolerant_engine.execute_with_failover(order_data)
-
-            if result and result.get('status') == 'success':
-                executed_price = Decimal(str(result.get('price', chunk.price or 0)))
-                executed_qty = chunk.quantity
-                total_cost = executed_price * executed_qty
-                commission = total_cost * self.commission_rate
-
-                return ExecutionResult(
-                    success=True,
-                    order_id=result.get('order_id'),
-                    executed_price=executed_price,
-                    executed_quantity=executed_qty,
-                    total_cost=total_cost,
-                    commission=commission,
-                    timestamp=datetime.utcnow()
-                )
-
-            return ExecutionResult(
+            results = await futures_order_executor.execute_order(chunk_order)
+            return results[0] if results else ExecutionResult(
                 success=False,
                 order_id=None,
                 executed_price=None,
-                executed_quantity=Decimal('0'),
-                total_cost=Decimal('0'),
-                commission=Decimal('0'),
+                executed_quantity=Decimal("0"),
+                total_cost=Decimal("0"),
+                commission=Decimal("0"),
                 timestamp=datetime.utcnow(),
-                error_message="Execution failed"
+                error_message="Futures executor returned no result",
             )
-
         except Exception as e:
-            logger.error(f"Chunk execution failed: {e}")
+            logger.error(f"Futures chunk execution failed: {e}")
             return ExecutionResult(
                 success=False,
                 order_id=None,
                 executed_price=None,
-                executed_quantity=Decimal('0'),
-                total_cost=Decimal('0'),
-                commission=Decimal('0'),
+                executed_quantity=Decimal("0"),
+                total_cost=Decimal("0"),
+                commission=Decimal("0"),
                 timestamp=datetime.utcnow(),
-                error_message=str(e)
+                error_message=str(e),
             )
 
     async def _execute_immediate(self, order: Order) -> List[ExecutionResult]:
-        """立即执行（市价单）"""
-        logger.info(f"Executing immediate order: {order.symbol} {order.side} {order.quantity}")
-
-        order_data = {
-            'symbol': order.symbol,
-            'side': order.side,
-            'quantity': float(order.quantity),
-            'type': 'MARKET'
-        }
-
-        result = await fault_tolerant_engine.execute_with_failover(order_data)
-        logger.info(f"Execution result: {result}")
-
-        # Binance 返回的狀態是 FILLED, NEW, PARTIALLY_FILLED 等
-        # 也支持舊的 'success' 格式
-        if result:
-            status = result.get('status', '')
-            is_success = status in ['FILLED', 'NEW', 'PARTIALLY_FILLED', 'success']
-
-            if is_success:
-                # 從 Binance 響應中提取價格
-                # MARKET 訂單的成交價格在 fills 數組中
-                fills = result.get('fills', [])
-                if fills:
-                    # 計算加權平均價格
-                    total_qty = sum(float(f.get('qty', 0)) for f in fills)
-                    total_cost_from_fills = sum(float(f.get('price', 0)) * float(f.get('qty', 0)) for f in fills)
-                    executed_price = Decimal(str(total_cost_from_fills / total_qty)) if total_qty > 0 else Decimal('0')
-                else:
-                    # 備用：使用 price 或 cummulativeQuoteQty
-                    executed_price = Decimal(str(result.get('price', 0) or result.get('cummulativeQuoteQty', 0)))
-
-                total_cost = executed_price * order.quantity
-                commission = total_cost * self.commission_rate
-                order_id = str(result.get('orderId', result.get('order_id', '')))
-
-                logger.info(f"Order executed successfully: {order_id} @ {executed_price}")
-
-                return [ExecutionResult(
-                    success=True,
-                    order_id=order_id,
-                    executed_price=executed_price,
-                    executed_quantity=order.quantity,
-                    total_cost=total_cost,
-                    commission=commission,
-                    timestamp=datetime.utcnow()
-                )]
-            else:
-                error_msg = result.get('msg', result.get('message', f'Execution failed with status: {status}'))
-                logger.error(f"Order execution failed: {error_msg}")
-                return [ExecutionResult(
-                    success=False,
-                    order_id=None,
-                    executed_price=None,
-                    executed_quantity=Decimal('0'),
-                    total_cost=Decimal('0'),
-                    commission=Decimal('0'),
-                    timestamp=datetime.utcnow(),
-                    error_message=error_msg
-                )]
-
-        logger.error("Execution returned None - possible connection issue or emergency stop")
-        return [ExecutionResult(
-            success=False,
-            order_id=None,
-            executed_price=None,
-            executed_quantity=Decimal('0'),
-            total_cost=Decimal('0'),
-            commission=Decimal('0'),
-            timestamp=datetime.utcnow(),
-            error_message="Execution returned None"
-        )]
+        """通过统一 USDⓈ-M Futures 执行器立即提交订单。"""
+        from src.services.futures_order_executor import futures_order_executor
+        return await futures_order_executor.execute_order(order)
 
     async def _execute_twap(self, order: Order) -> List[ExecutionResult]:
         """TWAP (Time-Weighted Average Price) 执行"""

@@ -5,7 +5,7 @@
 
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
-from src.services.binance_client import binance_client
+from src.services.binance_futures_client import binance_futures_client
 from src.logger import logger
 
 router = APIRouter(prefix="/api/v1/market", tags=["Market Data"])
@@ -16,7 +16,7 @@ async def get_order_book(
     limit: int = Query(20, ge=5, le=100, description="深度數量")
 ):
     try:
-        return await binance_client.get_order_book(symbol=symbol, limit=limit)
+        return await binance_futures_client.get_order_book(symbol=symbol, limit=limit)
     except Exception as e:
         logger.error(f"API Error get_order_book: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -26,7 +26,7 @@ async def get_price(
     symbol: Optional[str] = Query(None, description="交易對")
 ):
     try:
-        return await binance_client.get_ticker_price(symbol=symbol)
+        return await binance_futures_client.get_ticker_price(symbol=symbol)
     except Exception as e:
         logger.error(f"API Error get_price: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -36,7 +36,7 @@ async def get_ticker_24h(
     symbol: Optional[str] = Query(None, description="交易對")
 ):
     try:
-        return await binance_client.get_ticker_24h(symbol=symbol)
+        return await binance_futures_client.get_ticker_24h(symbol=symbol)
     except Exception as e:
         logger.error(f"API Error get_ticker_24h: {e}")
         raise HTTPException(status_code=500, detail=str(e))

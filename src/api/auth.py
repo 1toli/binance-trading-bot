@@ -50,7 +50,15 @@ class AuthConfig:
                     scope = parts[1] if len(parts) > 1 else "read_only"
                     cls.API_KEYS[api_key] = {"name": name, "scope": scope}
 
-        # 不提供任何內建/預設 API Key。所有金鑰一律經由 API_KEY_* 環境變數注入，
+        # Optional .env-backed dashboard key. It is read-only by design.
+        dashboard_key = settings.DASHBOARD_API_KEY
+        if dashboard_key:
+            cls.API_KEYS[dashboard_key] = {
+                "name": "mobile_dashboard",
+                "scope": "read_only",
+            }
+
+        # 不提供任何內建/預設 API Key。所有金鑰一律經由環境變數注入，
         # 以高強度隨機字串設定，避免將可預測的金鑰寫進原始碼。
 
 
